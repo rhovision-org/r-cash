@@ -127,6 +127,22 @@ def preflight(node: str, allow_live: bool, keys_path: Path | None = None) -> dic
         raise PreflightError(2, f"genesis shard {block0.get('shardId')}")
     if block0.get("blockNumber") != 0:
         raise PreflightError(2, f"genesis block number {block0.get('blockNumber')}")
+    shards = get(node, "/api/v1/shards")
+    shard_entry = next(
+        (entry for entry in shards.get("shards", [])
+         if entry.get("shardId") == profile.get("shardId")),
+        None,
+    )
+    if shard_entry is None:
+        raise PreflightError(
+            2, f"node does not serve shard {profile.get('shardId')} in /api/v1/shards")
+    shard_genesis = shard_entry.get("genesisHash") or ""
+    if not shard_genesis:
+        raise PreflightError(
+            2, "node does not expose a D-1 genesis for the profile shard")
+    if shard_genesis != profile.get("genesisBlockHash"):
+        raise PreflightError(
+            2, f"shard genesis {shard_genesis} != {profile.get('genesisBlockHash')}")
     if not status.get("acceptsDeploys"):
         raise PreflightError(4, "node does not accept deploys")
     if status.get("degraded") not in (None, "normal"):
@@ -160,6 +176,8 @@ def preflight(node: str, allow_live: bool, keys_path: Path | None = None) -> dic
         "networkId": status.get("networkId"),
         "shardId": status.get("shardId"),
         "genesis": block0.get("blockHash"),
+        "shardGenesis": shard_genesis,
+        "shards": shards,
         "height": latest,
         "finalized": last.get("blockHash"),
         "finalizedHeight": last.get("blockNumber"),

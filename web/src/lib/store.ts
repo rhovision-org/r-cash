@@ -4,12 +4,35 @@
 import { create } from "zustand";
 import { initWasm, Rcash } from "../wasm";
 import * as db from "./db";
-import { networkForNode } from "./network";
+import { networkForNode, type NetworkProfile } from "./network";
 
 const NODE_KEY = "rcash.node";
 const MANIFEST_KEY = "rcash.manifest";
 const DEFAULT_NODE =
   (import.meta.env.VITE_RCASH_NODE as string | undefined) ?? "http://localhost:40403";
+
+/// Apply the profile's shard, phlo and signing identity. A D-1 profile with a trusted
+/// genesis pins it; one without a genesis discovers it from the node before signing.
+function configureNetwork(client: Rcash, profile: NetworkProfile) {
+  const limit = BigInt(profile.phloLimit);
+  const price = BigInt(profile.phloPrice);
+  if (profile.signing === "legacy") {
+    client.setLegacySigning(true);
+    client.set_network(profile.shard, limit, price);
+    return;
+  }
+  if (profile.networkId && profile.genesisHash) {
+    client.setNetworkIdentity(
+      profile.shard,
+      profile.networkId,
+      profile.genesisHash,
+      limit,
+      price,
+    );
+  } else {
+    client.set_network(profile.shard, limit, price);
+  }
+}
 
 interface WalletState {
   status: "idle" | "loading" | "locked" | "unlocked" | "error";
@@ -57,7 +80,7 @@ export const useWallet = create<WalletState>((set, get) => ({
       // Validate the manifest by constructing a client; nothing is signed.
       const probe = new Rcash(get().node, manifest);
       const profile = networkForNode(get().node);
-      probe.set_network(profile.shard, BigInt(profile.phloLimit), BigInt(profile.phloPrice));
+      configureNetwork(probe, profile);
       localStorage.setItem(MANIFEST_KEY, manifest);
       set({ manifest, status: "locked" });
     } catch (error) {
@@ -87,7 +110,7 @@ export const useWallet = create<WalletState>((set, get) => ({
     if (!manifest) throw new Error("no deployment manifest");
     const client = new Rcash(node, manifest);
     const profile = networkForNode(node);
-    client.set_network(profile.shard, BigInt(profile.phloLimit), BigInt(profile.phloPrice));
+    configureNetwork(client, profile);
     const document = client.create_wallet(password);
     const address = client.address();
     if (!address) throw new Error("wallet creation failed");
@@ -101,7 +124,7 @@ export const useWallet = create<WalletState>((set, get) => ({
     if (!manifest) throw new Error("no deployment manifest");
     const client = new Rcash(node, manifest);
     const profile = networkForNode(node);
-    client.set_network(profile.shard, BigInt(profile.phloLimit), BigInt(profile.phloPrice));
+    configureNetwork(client, profile);
     const address = client.unlock(document, password);
     await db.saveKeystore(address, document);
     set({ client, address, status: "unlocked", error: null });

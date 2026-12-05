@@ -2,12 +2,15 @@
 //!
 //! The signing path deliberately calls the node's own crates
 //! (the `DeployData` protobuf shape and `rchain_crypto`'s hash/signature functions)
-//! rather than reimplementing the cryptography. R0a's parity tests pin the result.
+//! rather than reimplementing the cryptography. The small Rholo D-1 deploy-signature
+//! framing is mirrored locally, with the shared vector in `tests/parity/` pinning it.
+//! R0a's parity tests pin the result.
 
 pub mod address;
 pub mod claim;
 pub mod deploy;
 pub mod error;
+pub mod identity;
 pub mod keystore;
 pub mod poll;
 pub mod rho_expr;
@@ -16,7 +19,8 @@ pub mod sign;
 pub mod node;
 
 pub use node::pool::{
-    DiscoveryMode, DiscoveryReport, EndpointSource, NodeEndpoint, PoolOptions, WritePlan,
+    DiscoveryMode, DiscoveryReport, EndpointSource, NodeEndpoint, PoolOptions, ShardInfo,
+    ShardsResponse, WritePlan,
 };
 
 pub use address::{
@@ -24,7 +28,11 @@ pub use address::{
 };
 pub use deploy::{DeployData, DeployOptions, MAX_DEPLOY_TERM_BYTES};
 pub use error::ChainError;
-pub use sign::{KeyPair, SignedDeploy};
+pub use identity::{ChainIdentity, GenesisHash, SignatureScheme, SigningPolicy};
+pub use sign::{
+    deploy_signature_preimage, DeployDomain, KeyPair, SignedDeploy, DEPLOY_SIGNATURE_TAG,
+    DEPLOY_SIGNATURE_TAG_LEN,
+};
 
 /// Sign a protocol payload and return the DER signature as lowercase hex.
 pub fn sign_payload_hex(key: &KeyPair, payload: &[u8]) -> Result<String, ChainError> {

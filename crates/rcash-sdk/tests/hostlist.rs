@@ -76,6 +76,20 @@ fn status_body(address: &str, tip: i64, min_phlo_price: i64) -> String {
     .to_string()
 }
 
+fn shards_body() -> String {
+    serde_json::json!({
+        "primaryShard": "/root",
+        "shardCount": 1,
+        "shards": [{
+            "shardId": "/root",
+            "primary": true,
+            "genesisHash": "ab".repeat(32),
+            "latestBlockNumber": 100
+        }]
+    })
+    .to_string()
+}
+
 fn processed_body() -> String {
     serde_json::json!({
         "ProcessedWithSuccess": {
@@ -129,6 +143,8 @@ async fn a_deploy_is_signed_at_the_planned_anchor_and_price() {
             Ok(response(200, status_body("aa", 100, 1)))
         } else if request.url == "http://b:40403/api/v1/status" {
             Ok(response(200, status_body("bb", 95, 7)))
+        } else if request.url.ends_with("/api/v1/shards") {
+            Ok(response(200, shards_body()))
         } else if request.url.ends_with("/api/v1/deploy") {
             captured
                 .lock()
@@ -162,6 +178,8 @@ async fn distinct_deploys_rotate_across_nodes() {
             Ok(response(200, status_body("aa", 100, 1)))
         } else if request.url == "http://b:40403/api/v1/status" {
             Ok(response(200, status_body("bb", 95, 1)))
+        } else if request.url.ends_with("/api/v1/shards") {
+            Ok(response(200, shards_body()))
         } else if request.url.ends_with("/api/v1/deploy") {
             Ok(response(200, "Deployed"))
         } else if request.url.contains("/deploy-status/") {
@@ -193,6 +211,8 @@ async fn a_batch_deploys_across_nodes() {
             Ok(response(200, status_body("aa", 100, 1)))
         } else if request.url.starts_with("http://b:40403/api/v1/status") {
             Ok(response(200, status_body("bb", 95, 1)))
+        } else if request.url.ends_with("/api/v1/shards") {
+            Ok(response(200, shards_body()))
         } else if request.url.ends_with("/api/v1/deploy") {
             Ok(response(200, "Deployed"))
         } else if request.url.contains("/deploy-status/") {
@@ -228,6 +248,8 @@ async fn a_cached_retry_stays_on_its_pinned_node() {
             } else {
                 Ok(response(200, status_body("bb", 95, 1)))
             }
+        } else if request.url.ends_with("/api/v1/shards") {
+            Ok(response(200, shards_body()))
         } else if request.url.ends_with("/api/v1/deploy") {
             let attempt = counter.fetch_add(1, Ordering::SeqCst);
             if attempt == 0 {
@@ -290,6 +312,7 @@ async fn a_legacy_cache_entry_goes_to_the_seed() {
         }
     });
 
+    let client = client.with_legacy_signing();
     let dir = std::env::temp_dir().join(format!("rcash-hostlist-legacy-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

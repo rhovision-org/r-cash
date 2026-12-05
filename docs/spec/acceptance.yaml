@@ -3023,6 +3023,19 @@ SPEC-CLI-14:
     when: the client reads currencies
     then: kind, assetUri, decimals, chain and custodian are exposed; stablecoin-only URIs may be empty for an external entry
     checks: *id016
+SPEC-CLI-15:
+  level: MUST
+  owner: SDK/CLI/WASM
+  status: campaign
+  spec_status: implemented
+  criteria:
+  - id: AC-SPEC-CLI-15.1
+    given: a client pinned to a destination-shard genesis and a node that serves another genesis under the same shard name
+    when: the client attempts a signed deploy
+    then: it refuses before signing or posting; with the matching genesis it signs Rholo's D-1 preimage and posts it
+    checks:
+    - offline:deploy-signing-d1
+    - campaign:d1-node-signing
 SPEC-WEB-01:
   level: MUST
   owner: web
@@ -3293,7 +3306,7 @@ SPEC-OPS-07:
   - id: AC-SPEC-OPS-07.1
     given: the public testnet profile and a fresh testnet key file
     when: the preflight runs
-    then: network id testnet, shard /testnet and genesis c596bef4... are pinned; a mismatch or unsafe key aborts before any deploy
+    then: the committed network id, shard and genesis are pinned; a mismatch or unsafe key aborts before any deploy
     checks:
     - campaign:testnet-preflight
     - static:testnet-profile

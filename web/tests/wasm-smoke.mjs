@@ -27,7 +27,7 @@ assert(version() === "0.1.0", `unexpected version ${version()}`);
 const signed = JSON.parse(parity_sign("01".repeat(32), "Nil"));
 assert(
   signed.signature ===
-    "3044022059126613d09aad982947545c814ee8f4bc44ced6441f70cd8d29840c2d90f78c02206b2e2b145457fd54329096b246e005b64bdaa76ffd94563ec00613bea38d6287",
+    "304402207ed03cacd3cb987a3fe4b5b4ce359ca4ce1b012e7e8b0521511ba44451283d1702201995f7c15b9ea260c2746d32950992c03089b07a50cf7c61fb374a91c9ffbce9",
   `unexpected signature ${signed.signature}`,
 );
 assert(

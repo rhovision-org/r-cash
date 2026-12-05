@@ -3,6 +3,8 @@
 //! Verified against `node/src/web/http.rs` and `node/src/api/dto.rs`:
 //! - `POST /api/v1/deploy` takes `{data, deployer, signature, sigAlgorithm}`.
 //! - `GET /api/v1/deploy-status/{sig}` returns an externally tagged status enum.
+//! - `GET /api/v1/shards` carries each shard's fixed genesis (Rholo D-1); the client
+//!   compares it with a trusted pin before any signed bytes leave the process.
 //! - Finality is a separate route: `GET /api/is-finalized/{blockHash}`.
 //! - `POST /api/v1/explore-deploy` takes a bare JSON string and does not bind
 //!   `deployerId`; `rho:block:data` reports height 0 there.
@@ -26,6 +28,7 @@ use futures_util::stream::{self, StreamExt};
 use serde::Deserialize;
 
 use crate::error::ChainError;
+use crate::identity::{ChainIdentity, GenesisHash};
 use crate::poll::PollPolicy;
 use crate::sign::SignedDeploy;
 
@@ -35,8 +38,8 @@ pub mod transport;
 use pool::{
     dedupe_endpoints, eligible_write_targets, explicit_endpoints, filter_node_list,
     is_read_retryable, parse_node_list, verify_node, DiscoveryMode, DiscoveryReport,
-    EndpointSource, NodeEndpoint, NodeStatusView, PoolOptions, PoolState, RejectedEntry, WritePlan,
-    DEPLOY_LIFESPAN_BLOCKS, MAX_HOSTLIST_AGE_MS,
+    EndpointSource, NodeEndpoint, NodeStatusView, PoolOptions, PoolState, RejectedEntry,
+    ShardsResponse, WritePlan, DEPLOY_LIFESPAN_BLOCKS, MAX_HOSTLIST_AGE_MS,
 };
 
 /// A write is rejected if its anchor leaves less than this many blocks of the
@@ -68,6 +71,17 @@ fn classify_http(status: u16, body: String, retry_after: Option<u64>) -> ChainEr
             ChainError::AdmissionRefused { status, body }
         }
         _ => ChainError::Http { status, body },
+    }
+}
+
+/// A node that predates the per-shard genesis route answers 404; name that explicitly so
+/// the caller can tell "this node cannot do D-1" from a transient HTTP failure.
+fn shard_metadata_error(base: &str, error: ChainError) -> ChainError {
+    match error {
+        ChainError::Http { status: 404, .. } => ChainError::ShardMetadataUnavailable {
+            base: base.to_string(),
+        },
+        other => other,
     }
 }
 
@@ -363,6 +377,66 @@ impl NodeClient {
             .request_on(base, Method::Get, "/api/v1/status", None, timeout)
             .await?;
         serde_json::from_str(&body).map_err(Into::into)
+    }
+
+    /// `GET /api/v1/shards` on one node, including the per-shard genesis (D-1).
+    pub async fn shards_on(
+        &self,
+        base: &str,
+        timeout: Option<Duration>,
+    ) -> Result<ShardsResponse, ChainError> {
+        let body = self
+            .request_on(base, Method::Get, "/api/v1/shards", None, timeout)
+            .await?;
+        serde_json::from_str(&body).map_err(Into::into)
+    }
+
+    /// `GET /api/v1/shards` through read routing (for `doctor` and preflight).
+    pub async fn shards(&self) -> Result<ShardsResponse, ChainError> {
+        let body = self
+            .read_request(Method::Get, "/api/v1/shards", None)
+            .await?;
+        serde_json::from_str(&body).map_err(Into::into)
+    }
+
+    /// The fixed genesis of one shard on one node, with the metadata route mapped to a
+    /// typed refusal. This is a read; it signs nothing.
+    pub async fn shard_genesis_on(
+        &self,
+        base: &str,
+        shard: &str,
+        timeout: Option<Duration>,
+    ) -> Result<GenesisHash, ChainError> {
+        let shards = self
+            .shards_on(base, timeout)
+            .await
+            .map_err(|error| shard_metadata_error(base, error))?;
+        shards.genesis_for(base, shard)
+    }
+
+    /// Check one node's destination-shard genesis against a trusted identity.
+    ///
+    /// This is a read; it signs nothing and sends no signed bytes.
+    pub async fn verify_identity_on(
+        &self,
+        base: &str,
+        expected: &ChainIdentity,
+        timeout: Option<Duration>,
+    ) -> Result<GenesisHash, ChainError> {
+        let shards = self
+            .shards_on(base, timeout)
+            .await
+            .map_err(|error| shard_metadata_error(base, error))?;
+        let actual = shards.genesis_for(base, &expected.shard_id)?;
+        if actual != expected.genesis_hash {
+            return Err(ChainError::GenesisMismatch {
+                base: base.to_string(),
+                shard: expected.shard_id.clone(),
+                expected: expected.genesis_hash.to_hex(),
+                actual: actual.to_hex(),
+            });
+        }
+        Ok(actual)
     }
 
     async fn ensure_ready(&self) {
@@ -773,9 +847,34 @@ impl NodeClient {
         }))
     }
 
-    /// Choose the one node a new signed deploy will be sent to, and the anchor and price
-    /// it must be signed at.
+    /// Choose a write target without checking the shard genesis. **Legacy pre-D-1 only.**
     pub async fn plan_write(&self, configured_phlo_price: i64) -> Result<WritePlan, ChainError> {
+        self.plan_write_inner(configured_phlo_price, None, false)
+            .await
+    }
+
+    /// Choose a D-1 write target: the selected node must serve the destination shard's
+    /// genesis, and when `expected` is present it must match it.
+    ///
+    /// With no pinned identity the discovered genesis is adopted (devnet convenience);
+    /// production callers pin the identity from their reviewed network manifest.
+    pub async fn plan_write_checked(
+        &self,
+        configured_phlo_price: i64,
+        expected: Option<&ChainIdentity>,
+    ) -> Result<WritePlan, ChainError> {
+        self.plan_write_inner(configured_phlo_price, expected, true)
+            .await
+    }
+
+    /// Choose the one node a new signed deploy will be sent to, and the anchor, price and
+    /// (for D-1) genesis it must be signed at.
+    async fn plan_write_inner(
+        &self,
+        configured_phlo_price: i64,
+        expected: Option<&ChainIdentity>,
+        check_domain: bool,
+    ) -> Result<WritePlan, ChainError> {
         self.ensure_ready().await;
         let (options, endpoints, start) = {
             let mut state = self.lock();
@@ -882,6 +981,51 @@ impl NodeClient {
                 continue;
             }
 
+            // D-1 identity: a pinned shard/network must agree with the live node, and the
+            // node must serve the destination shard's genesis. A mismatch is a hard
+            // refusal, not a reason to try another node: the same shard name running
+            // under a different genesis is a different chain.
+            if let Some(identity) = expected {
+                if identity.shard_id != options.shard_id {
+                    return Err(ChainError::SigningShardMismatch {
+                        expected: identity.shard_id.clone(),
+                        actual: options.shard_id.clone(),
+                    });
+                }
+                if let Some(expected_network) = &identity.network_id {
+                    if !status.network_id.is_empty() && &status.network_id != expected_network {
+                        return Err(ChainError::SigningNetworkMismatch {
+                            base: candidate.base.clone(),
+                            expected: expected_network.clone(),
+                            actual: status.network_id.clone(),
+                        });
+                    }
+                }
+            }
+            let shard_id = expected
+                .map(|identity| identity.shard_id.as_str())
+                .unwrap_or(options.shard_id.as_str());
+            let genesis_hash = if check_domain {
+                let shards = self
+                    .shards_on(&candidate.base, Some(options.probe_timeout))
+                    .await
+                    .map_err(|error| shard_metadata_error(&candidate.base, error))?;
+                let actual = shards.genesis_for(&candidate.base, shard_id)?;
+                if let Some(identity) = expected {
+                    if actual != identity.genesis_hash {
+                        return Err(ChainError::GenesisMismatch {
+                            base: candidate.base.clone(),
+                            shard: shard_id.to_string(),
+                            expected: identity.genesis_hash.to_hex(),
+                            actual: actual.to_hex(),
+                        });
+                    }
+                }
+                Some(actual)
+            } else {
+                None
+            };
+
             // Anchor near the target's tip within the policy's skew window. The
             // old min-across-candidates anchor could leave as little as one
             // block of the 50-block lifespan.
@@ -917,6 +1061,7 @@ impl NodeClient {
                 anchor,
                 phlo_price,
                 accepts_deploys: status.accepts_deploys.unwrap_or(candidate.accepts_deploys),
+                genesis_hash,
             });
         }
         Err(ChainError::NoEligibleNode { reason: last })
@@ -1035,6 +1180,12 @@ impl NodeClient {
                 return Err(ChainError::TermTooLarge {
                     bytes: term_len,
                     limit: 64 * 1024,
+                });
+            }
+            if lower.contains("genesis") || lower.contains("signing domain") {
+                return Err(ChainError::SigningDomainRefused {
+                    status: response.status,
+                    body: response.body,
                 });
             }
             if response.status == 429 || response.status == 503 {

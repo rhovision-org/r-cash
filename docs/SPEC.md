@@ -736,6 +736,10 @@ arithmetic. Trusted inputs are hex bytes, lengths and base units.
   localStorage. No on-chain preference state exists.
 - `v4 currencies` reports `kind` and, for an external asset, `assetUri`, `decimals`, `chain`
   and `custodian`. `v4 market` resolves either orientation of an unordered pair.
+- Signed deploys carry Rholo's D-1 preimage bound to the destination shard's genesis. A
+  client configured with a trusted network/shard/genesis pin refuses an unknown or
+  mismatched identity before signing; pre-D-1 protobuf-only signing is an explicit opt-in
+  for a selected pre-D-1 endpoint (`--legacy-signing`).
 - Errors map to the refusal taxonomy; 429/503/admission/duplicate/term-too-large exit with
   the documented code and never masquerade as a protocol refusal.
 
@@ -755,6 +759,7 @@ arithmetic. Trusted inputs are hex bytes, lengths and base units.
 | SPEC-CLI-12 | MUST | V4Currency carries kind and, for stablecoins, custody/params/liquidation/savings/PSM/sponsor URIs. | SDK/WASM/web | implemented |
 | SPEC-CLI-13 | MUST | USD is the default display/account/new-market quote and a client may override it. | SDK/CLI/WASM/web | planned |
 | SPEC-CLI-14 | MUST | A client can read an external asset's kind, provenance and decimals. | SDK/WASM/web | planned |
+| SPEC-CLI-15 | MUST | Signed deploys bind the destination shard's genesis (Rholo D-1); a trusted pin is compared and unknown or mismatched identity is refused before signing. Pre-D-1 signing is explicit opt-in. | SDK/CLI/WASM | implemented |
 
 ## 16. Web UI
 

@@ -20,6 +20,7 @@ use web_time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ChainError;
+use crate::identity::GenesisHash;
 
 /// A deploy is expired once `height - validAfterBlockNumber >= DEPLOY_LIFESPAN` (rholo
 /// `casper::multi_parent_casper::DEPLOY_LIFESPAN`).
@@ -185,6 +186,9 @@ pub struct WritePlan {
     pub anchor: i64,
     pub phlo_price: i64,
     pub accepts_deploys: bool,
+    /// The destination shard's genesis, when the plan verified (or discovered) it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genesis_hash: Option<GenesisHash>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,6 +263,63 @@ pub struct NodeStatusView {
     pub proposer: Option<bool>,
     #[serde(default)]
     pub accepts_deploys: Option<bool>,
+}
+
+/// One entry of `GET /api/v1/shards`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShardInfo {
+    pub shard_id: String,
+    #[serde(default)]
+    pub primary: bool,
+    /// Empty, missing and `null` all mean the shard's genesis is not fixed yet.
+    #[serde(default, deserialize_with = "deserialize_optional_genesis")]
+    pub genesis_hash: Option<GenesisHash>,
+    #[serde(default)]
+    pub latest_block_number: i64,
+}
+
+fn deserialize_optional_genesis<'de, D>(deserializer: D) -> Result<Option<GenesisHash>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    match value.as_deref() {
+        None | Some("") => Ok(None),
+        Some(hex) => GenesisHash::parse_hex(hex)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+    }
+}
+
+/// The `GET /api/v1/shards` body: the shards this node validates, primary first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShardsResponse {
+    pub primary_shard: String,
+    #[serde(default)]
+    pub shard_count: usize,
+    pub shards: Vec<ShardInfo>,
+}
+
+impl ShardsResponse {
+    /// The named shard's fixed genesis, or a typed refusal.
+    pub fn genesis_for(&self, base: &str, shard: &str) -> Result<GenesisHash, ChainError> {
+        let entry = self
+            .shards
+            .iter()
+            .find(|entry| entry.shard_id == shard)
+            .ok_or_else(|| ChainError::ShardNotServed {
+                base: base.to_string(),
+                shard: shard.to_string(),
+            })?;
+        entry
+            .genesis_hash
+            .ok_or_else(|| ChainError::GenesisUnavailable {
+                base: base.to_string(),
+                shard: shard.to_string(),
+            })
+    }
 }
 
 /// Per-endpoint counters for `doctor --json` and the load harness.

@@ -77,7 +77,30 @@ if (!fixturePath) {
 }
 const fixture = JSON.parse(readFileSync(fixturePath, "utf8"));
 const encoded = encodeDeployData(fixture.data);
-const digest = blake2b(encoded, { dkLen: 32 });
+
+// Rholo D-1: u16_be(tag_len) || tag || kind [|| 32-byte genesis] || DeployData proto.
+const DEPLOY_SIGNATURE_TAG = new TextEncoder().encode("rchain-deploy-signature-v1");
+const scheme = fixture.scheme ?? "domainV1";
+let preimage = encoded;
+if (scheme === "domainV1") {
+  if (!fixture.genesisHash) throw new Error("domainV1 fixture has no genesisHash");
+  if (DEPLOY_SIGNATURE_TAG.length !== 26) throw new Error("unexpected tag length");
+  const genesis = unhex(fixture.genesisHash);
+  if (genesis.length !== 32) throw new Error("genesis is not 32 bytes");
+  preimage = new Uint8Array(
+    2 + DEPLOY_SIGNATURE_TAG.length + 1 + genesis.length + encoded.length,
+  );
+  preimage[0] = DEPLOY_SIGNATURE_TAG.length >> 8;
+  preimage[1] = DEPLOY_SIGNATURE_TAG.length & 0xff;
+  preimage.set(DEPLOY_SIGNATURE_TAG, 2);
+  preimage[2 + DEPLOY_SIGNATURE_TAG.length] = 1; // DeployDomain::Chain
+  preimage.set(genesis, 3 + DEPLOY_SIGNATURE_TAG.length);
+  preimage.set(encoded, 35 + DEPLOY_SIGNATURE_TAG.length);
+} else if (scheme !== "legacyPreD1") {
+  throw new Error(`unknown scheme ${scheme}`);
+}
+
+const digest = blake2b(preimage, { dkLen: 32 });
 const signature = hex(
   secp256k1.sign(digest, unhex(fixture.secret), { prehash: false, format: "der" }),
 );
@@ -85,11 +108,18 @@ const deployer = hex(secp256k1.getPublicKey(unhex(fixture.secret), false));
 const address = revAddressOf(fixture.secret);
 
 const checks = [
-  ["encoded deploy bytes", hex(encoded), fixture.encoded],
   ["public key", deployer, fixture.deployer],
   ["signature / deploy id", signature, fixture.signature],
-  ["address", address, fixture.address],
 ];
+if (fixture.protoHex ?? fixture.encoded) {
+  checks.unshift(["deploy bytes", hex(encoded), fixture.protoHex ?? fixture.encoded]);
+}
+if (fixture.preimageHex) {
+  checks.splice(1, 0, ["signed preimage", hex(preimage), fixture.preimageHex]);
+}
+if (fixture.address) {
+  checks.push(["address", address, fixture.address]);
+}
 let failed = false;
 for (const [name, actual, expected] of checks) {
   if (actual !== expected) {

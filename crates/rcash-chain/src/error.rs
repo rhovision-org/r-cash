@@ -69,6 +69,48 @@ pub enum ChainError {
     /// Discovery produced no usable endpoint.
     #[error("no eligible node: {reason}")]
     NoEligibleNode { reason: String },
+    /// A signing client has no trusted identity and the call cannot discover one.
+    #[error("signing is not configured: {detail}")]
+    SigningDomainUnconfigured { detail: String },
+    /// The trusted identity and the client disagree about which shard is being signed.
+    #[error("the trusted identity names shard {expected} but the client signs for {actual}")]
+    SigningShardMismatch { expected: String, actual: String },
+    /// The node reports a different network id than the trusted identity.
+    #[error("network mismatch on {base}: expected {expected}, node reports {actual}")]
+    SigningNetworkMismatch {
+        base: String,
+        expected: String,
+        actual: String,
+    },
+    /// The node does not expose the per-shard genesis metadata D-1 requires.
+    #[error("{base} does not serve GET /api/v1/shards")]
+    ShardMetadataUnavailable { base: String },
+    /// The node answered the shards route but does not validate the requested shard.
+    #[error("{base} does not serve shard {shard}")]
+    ShardNotServed { base: String, shard: String },
+    /// The shard's genesis is not fixed yet (or the response omitted it).
+    #[error("{base} has not fixed a genesis for shard {shard}")]
+    GenesisUnavailable { base: String, shard: String },
+    /// The same shard name is running under a different genesis than the trusted pin.
+    #[error(
+        "genesis mismatch on {base} for shard {shard}: pinned {expected}, node reports {actual}"
+    )]
+    GenesisMismatch {
+        base: String,
+        shard: String,
+        expected: String,
+        actual: String,
+    },
+    /// The node refused a deploy because its signature domain did not match admission.
+    #[error("node refused the deploy signing domain: HTTP {status}: {body}")]
+    SigningDomainRefused { status: u16, body: String },
+    /// A write-ahead cached deploy was signed under a different scheme or genesis.
+    #[error("operation '{op}' was signed under {cached} but the client now signs {current}; use a new operation id")]
+    CachedSigningDomainMismatch {
+        op: String,
+        cached: String,
+        current: String,
+    },
 }
 
 impl From<serde_json::Error> for ChainError {
