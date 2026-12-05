@@ -166,6 +166,7 @@ class Installer:
                     "--phlo-limit", str(self.phlo_limit),
                     "--phlo-price", str(self.phlo_price),
                     *netconfig.pool_argument(self.node_url),
+                    *netconfig.signing_arguments(),
                     "--json", "deploy",
                     *(["--op", op, "--op-cache", str(self.ops_path)] if op else []),
                     path,

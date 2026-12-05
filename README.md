@@ -106,8 +106,10 @@ The client is Rust, shared by a native CLI and a browser WASM module:
 - `crates/rcash-wasm` — wasm-bindgen facade for the React + Vite + TypeScript UI.
 
 Signature parity with the node is a blocking gate and is green: the node's REV address and
-secp256k1 vectors, DeployData golden bytes, an independent TypeScript signer, and wasm32 all
-produce identical bytes.
+secp256k1 vectors, DeployData golden bytes, the Rholo D-1 genesis-bound preimage
+(`tests/parity/deploy-signing-d1.json`), an independent TypeScript signer, and wasm32 all
+produce identical bytes. Signed clients pin or discover the destination shard's genesis and
+refuse a mismatch before signing; pre-D-1 signing is an explicit `--legacy-signing` opt-in.
 
 The CLI/SDK consume the node's deploy hostlist when it publishes one: discovery is
 feature-detected (a 404 means the seed and any known `--nodes` are used alone), reads
@@ -120,6 +122,8 @@ exactly one node, never re-submitted elsewhere. See [The CLI](book/src/guides/cl
 - `make formal-check` — Lean build/axiom audit, flow completeness, traceability, mesh gate.
 - `make unit-all` — ordered behavioural suites on a devnet.
 - `make pre-devnet-check` — the full static, Rust, WASM and web gate.
+- `make signing-parity` — the D-1 deploy vector against the independent TypeScript signer.
+- `make d1-node-test` — disposable-node D-1 admission and wrong-genesis refusal (`RCASH_D1_*`).
 
 The formal models prove properties of a mathematical model, not of the deployed Rholang. The
 behavioural suites run on a disposable chain. Neither is an audit. See

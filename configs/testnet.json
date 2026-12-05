@@ -1,8 +1,8 @@
 {
   "schema": "rcash.testnet/v1",
-  "networkId": "testnet",
+  "networkId": "testnet-c21611d1de2d748",
   "shardId": "/testnet",
-  "genesisBlockHash": "133b1d307b1750129cf0cfb69c4c8f950da21c4e8db2a6a076464d0ccfd98d44",
+  "genesisBlockHash": "c21611d1de2d748727489cca89fdaed7e9187f0235e7e10f41bff6ec6b7acdd3",
   "http": "http://167.99.43.214:40403",
   "httpFallbacks": [
     "http://164.90.140.144:40403",
@@ -29,6 +29,7 @@
   "revPriceE8": 10000000000,
   "faucetObservedPolicy": "one drip per address; a second request returns 400 already funded in finalized state",
   "faucetBankAddresses": 140,
-  "nodeBuild": "d1af45d1db3f5fe2fa6047ad6c8a72b654d041df",
-  "rebuiltAt": "2026-10-29T13:03:46Z"
+  "nodeBuild": "f7517ee122689f29a1448380dd881e30d3b44b5d",
+  "binarySha256": "0a2b7fdce8ba9036b40e58a05bde46e2b1a7a8799e1ef94fa5f8b3ceb31c6b35",
+  "releaseEvidence": "https://github.com/rhovision-org/rholo/issues/686#issuecomment-7401014429"
 }

@@ -75,6 +75,10 @@ offline:rust-test:
   kind: offline
   artifact: "crates"
   command: "cargo test --workspace --exclude rcash-wasm"
+offline:deploy-signing-d1:
+  kind: offline
+  artifact: "crates/rcash-chain/src/sign.rs"
+  command: "cargo test -p rcash-chain the_d1_canonical_vector_matches_the_node"
 
 model:issuer:
   kind: offline
@@ -188,6 +192,9 @@ campaign:testnet-clients:
 campaign:testnet-demo:
   kind: campaign
   command: "make testnet-demo"
+campaign:d1-node-signing:
+  kind: campaign
+  command: "make d1-node-test"
 
 platform:ertp:
   kind: platform

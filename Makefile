@@ -4,7 +4,7 @@ PY := $(VENV)/bin/python
 RHOLO_DIR ?= $(or $(RCHAIN_RUST_DIR),../rholo)
 export RHOLO_DIR
 
-.PHONY: venv image devnet down status keys build probes deploy logs clean demo client-test web-build check-languages inventory flows check-flows check-trace check-mesh vectors-check model-test offline-test pre-devnet-check lean-build lean-check formal-check mesh-plan mesh-install mesh-pair test-wasm measure measure-check check-arch check-captures capability-check spec-check tla-check install install-v3 bootstrap setup unit-v3 unit-feed unit-hub unit-stablecoin unit-liquidation unit-interest unit-savings unit-psm unit-timelock unit-accounts unit-transfer unit-transfer-memo unit-market unit-mesh unit-external unit-buffer unit-pool unit-all testnet-preflight testnet-keys testnet-fund testnet-install testnet-setup testnet-core testnet-mesh testnet-unit-mesh testnet-clients testnet-demo testnet-campaign docs docs-serve docs-check match-check
+.PHONY: venv image devnet down status keys build probes deploy logs clean demo client-test web-build check-languages inventory flows check-flows check-trace check-mesh vectors-check model-test offline-test pre-devnet-check lean-build lean-check formal-check mesh-plan mesh-install mesh-pair test-wasm measure measure-check check-arch check-captures capability-check spec-check tla-check install install-v3 bootstrap setup unit-v3 unit-feed unit-hub unit-stablecoin unit-liquidation unit-interest unit-savings unit-psm unit-timelock unit-accounts unit-transfer unit-transfer-memo unit-market unit-mesh unit-external unit-buffer unit-pool unit-all testnet-preflight testnet-keys testnet-fund testnet-install testnet-setup testnet-core testnet-mesh testnet-unit-mesh testnet-clients testnet-demo testnet-campaign signing-parity d1-node-test docs docs-serve docs-check match-check
 
 venv:
 	python3 -m venv $(VENV)
@@ -152,6 +152,18 @@ demo:
 client-test:
 	cargo test --workspace --exclude rcash-wasm
 
+# D-1 signing vector: the independent TypeScript signer must reproduce the Rust vector.
+signing-parity:
+	cargo run -q -p rcash-cli -- parity-fixture target/signing-d1.json
+	node tests/parity/sign-parity.mjs tests/parity/deploy-signing-d1.json
+	node tests/parity/sign-parity.mjs target/signing-d1.json
+
+# Disposable-node qualification. Requires RCASH_D1_NODE_URL, RCASH_D1_GENESIS,
+# RCASH_D1_KEY, RCASH_D1_NODE_DIGEST and a D-1 node with the rholo#727 HTTP fix.
+d1-node-test:
+	RCASH_D1_SDK_COMMIT=$$(git rev-parse HEAD) \
+	  cargo test -p rcash-sdk --test d1_node -- --ignored --nocapture --test-threads=1
+
 
 # Formal programme: the flow YAML and the Lean model are authoritative.
 inventory:
@@ -209,11 +221,12 @@ arm-vectors:
 
 formal-check: lean-check check-flows check-trace check-mesh primitive-check match-check arm-vectors capability-check
 
-# Public testnet (network id testnet, shard /testnet). All commands are opt-in
-# and read configs/testnet.json; see book/src/guides/testnet.md.
+# Public testnet (network id testnet-c21611d1de2d748, shard /testnet). All commands are
+# opt-in and read configs/testnet.json; see book/src/guides/testnet.md.
 TESTNET_NODE ?= http://167.99.43.214:40403
 TESTNET_ALLOW = --allow-live
-TESTNET_ENV = RCASH_NET=testnet RCASH_NODE=$(TESTNET_NODE) RCASH_SHARD=/testnet
+TESTNET_ENV = RCASH_NET=testnet RCASH_NODE=$(TESTNET_NODE) RCASH_SHARD=/testnet \
+	RCASH_NETWORK_PROFILE=$(CURDIR)/configs/testnet.json
 
 target/debug/rcash:
 	cargo build -p rcash-cli

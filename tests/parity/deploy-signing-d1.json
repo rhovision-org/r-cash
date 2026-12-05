@@ -1,0 +1,21 @@
+{
+  "scheme": "domainV1",
+  "tag": "rchain-deploy-signature-v1",
+  "kind": 1,
+  "provenance": "rholo SignedDeployData::sign at 5a96fe48a; independently reproduced by rcash and the TypeScript signer",
+  "data": {
+    "term": "@\"test\"!(7)",
+    "timestamp": 123456789,
+    "phloPrice": 1,
+    "phloLimit": 1000000,
+    "validAfterBlockNumber": 4,
+    "shardId": "/testnet"
+  },
+  "secret": "0000000000000000000000000000000000000000000000000000000000000001",
+  "genesisHash": "abababababababababababababababababababababababababababababababab",
+  "protoHex": "120b402274657374222128372918959aef3a380140c0843d50045a082f746573746e6574",
+  "preimageHex": "001a72636861696e2d6465706c6f792d7369676e61747572652d763101abababababababababababababababababababababababababababababababab120b402274657374222128372918959aef3a380140c0843d50045a082f746573746e6574",
+  "deployer": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+  "signature": "3044022007d761b1620d303405702693e4c1cce01f363f6ab2f78822d180a47c761588a90220365eb0f601be4aeca5c4df23f438afec634ce7407ff08b6be2450269b72d7fb1",
+  "deployId": "3044022007d761b1620d303405702693e4c1cce01f363f6ab2f78822d180a47c761588a90220365eb0f601be4aeca5c4df23f438afec634ce7407ff08b6be2450269b72d7fb1"
+}

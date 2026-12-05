@@ -45,6 +45,39 @@ SHARD_ID = os.environ.get(
     "RCASH_SHARD",
     (profile().get("shardId") if is_testnet() else "/root"),
 )
+NETWORK_ID = os.environ.get(
+    "RCASH_NETWORK_ID",
+    (profile().get("networkId") if is_testnet() else ""),
+)
+GENESIS_HASH = os.environ.get(
+    "RCASH_GENESIS",
+    (profile().get("genesisBlockHash") if is_testnet() else ""),
+)
+
+
+def signing_arguments() -> list[str]:
+    """CLI flags that select the deploy-signing domain.
+
+    Testnet always pins the committed profile identity. A devnet discovers the node's
+    genesis (D-1) unless the operator explicitly selects a pre-D-1 endpoint or supplies a
+    pin. There is no silent downgrade.
+    """
+    mode = os.environ.get("RCASH_SIGNING", "").strip().lower()
+    if mode in ("legacy", "pre-d1", "pred1"):
+        if is_testnet():
+            raise SystemExit(
+                "RCASH_SIGNING=legacy is not allowed on the public testnet; D-1 is required")
+        return ["--legacy-signing"]
+    if is_testnet():
+        return ["--network-profile", str(PROFILE_PATH)]
+    if GENESIS_HASH:
+        args = ["--genesis-hash", GENESIS_HASH]
+        if NETWORK_ID:
+            args += ["--network-id", NETWORK_ID]
+        return args
+    return []
+
+
 KEYS_PATH = _env_path(
     "RCASH_KEYS",
     ROOT / (".testnet/keys.json" if is_testnet() else ".devnet/keys.json"),

@@ -9,9 +9,9 @@ was blocked.
 
 | | |
 |---|---|
-| Network id | `testnet` |
+| Network id | `testnet-c21611d1de2d748` |
 | Shard id | `/testnet` |
-| Genesis block 0 | `133b1d307b1750129cf0cfb69c4c8f950da21c4e8db2a6a076464d0ccfd98d44` (rebuilt 2026-10-29) |
+| Genesis block 0 | `c21611d1de2d748727489cca89fdaed7e9187f0235e7e10f41bff6ec6b7acdd3` (December 4 cutover) |
 | Public HTTP (nginx → validator A) | `https://testnet.rhobot.net` |
 | Direct HTTP A / B | `http://164.90.140.144:40403`, `http://167.99.43.214:40403` |
 | Health | `https://testnet.rhobot.net/health` |
@@ -19,12 +19,18 @@ was blocked.
 | Chain | Idle: no autopropose, `proposeOnDeploy=true`; a block appears when a deploy arrives |
 | Finality | More than 2/3 of the 1,000-stake pool; one validator down keeps finality, two stop it |
 
-The 2026-10-29 rebuild replaced the chain and the binary. **Old manifests and keys are
-invalid.** Do not resume a stale campaign or reuse an old URI manifest.
+The December 4 cutover replaced the chain and the binary. **Old manifests and keys are
+invalid.** Do not resume a stale campaign or reuse an old URI manifest. The machine-readable
+pins are in `configs/testnet.json` and Rholo's published `rholo.client-release/v1` manifest
+(source `f7517ee122689f29a1448380dd881e30d3b44b5d`, binary SHA-256
+`0a2b7fdce8ba9036b40e58a05bde46e2b1a7a8799e1ef94fa5f8b3ceb31c6b35`).
 
-At the time of the rebuild the node reported: `rholo node 0.1.0
-(d1af45d1db3f5fe2fa6047ad6c8a72b654d041df)`, height 6, `minPhloPrice=1`, `devMode=true`,
-`acceptsDeploys=true`, 23 nodes.
+Rholo D-1 binds every deploy signature to the destination shard's genesis. The node exposes
+the fixed value at `GET /api/v1/shards` (`genesisHash`), and the preflight requires it to
+match block 0 and the committed profile. The December 4 public binary still needs the
+node-side HTTP repair from rholo#727 deployed (tracked by rholo#729); until that rollout,
+genesis-bound HTTP writes are refused even though the identity pins are correct. The SDK
+qualification on a disposable node is separate from that live rollout.
 
 The native reqwest client has no TLS backend. Use a direct HTTP validator for CLI/SDK writes.
 Browsers and the web/WASM client use `https://testnet.rhobot.net` (CORS is `*`).

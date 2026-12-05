@@ -71,6 +71,7 @@ make formal-check         # Lean + flows + traceability + mesh
 make check-languages      # language policy
 make pre-devnet-check     # full static + Rust + WASM + web gates
 cargo test --workspace --exclude rcash-wasm
+make signing-parity         # Rust D-1 vector vs the independent TypeScript signer
 cargo check -p rcash-wasm --target wasm32-unknown-unknown
 npm --prefix web run typecheck
 npm --prefix web test
@@ -215,6 +216,12 @@ first.
 - A name bound by a receive used as a send argument needs `*x`; a value bound by `@x` is
   passed bare. Mixing them is a parse error.
 - The devnet shard is `/root`; the public testnet shard is `/testnet`.
+- Signed deploys use Rholo's D-1 preimage and bind the destination shard's genesis. Pin the
+  network/shard/genesis for production clients; an unknown or mismatched identity must refuse
+  before signing. `--legacy-signing` is only for an explicitly selected pre-D-1 endpoint.
+- `make signing-parity` checks the shared D-1 vector with the independent TypeScript signer;
+  `make d1-node-test` runs the disposable-node acceptance (needs `RCASH_D1_*` and a D-1 node
+  with the rholo#727 HTTP fix).
 - `validAfterBlockNumber` anchors a 50-block lifespan. A deploy anchored at 0 is never
   proposed.
 - `explore-deploy` has no block context; freshness-gated reads must be signed deploys.

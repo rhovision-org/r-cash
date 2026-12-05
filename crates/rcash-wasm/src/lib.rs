@@ -9,7 +9,7 @@ mod keystore;
 use rcash_chain::address::eth_address_from_public_key;
 use rcash_chain::deploy::DeployOptions;
 use rcash_chain::rho_expr::RhoValue;
-use rcash_chain::{ChainError, KeyPair};
+use rcash_chain::{ChainError, ChainIdentity, DeployDomain, GenesisHash, KeyPair, SigningPolicy};
 use rcash_core::manifest::Manifest;
 use rcash_core::Amount;
 use rcash_sdk::Client;
@@ -40,23 +40,55 @@ pub fn node_commit() -> String {
     "841cb842876369deaa63e3b3e26c20d60e6c74c6".to_string()
 }
 
-/// Sign the R0a parity fixture (test-only).
-#[wasm_bindgen]
-pub fn parity_sign(secret_hex: &str, term: &str) -> Result<String, JsValue> {
-    let key = KeyPair::from_secret_hex(secret_hex).map_err(js_err)?;
-    let data = DeployOptions::new(term)
+/// A fixed genesis for the browser parity fixture. It is a test vector, not a network.
+const PARITY_GENESIS: &str = "abababababababababababababababababababababababababababababababab";
+
+fn parity_data(term: &str) -> Result<rcash_chain::deploy::DeployData, JsValue> {
+    DeployOptions::new(term)
         .timestamp(1_700_000_000_000)
         .phlo(1_000_000, 1)
         .valid_after_block_number(12_345)
         .shard_id("/root")
         .build()
-        .map_err(js_err)?;
-    let signed = key.sign_deploy(data).map_err(js_err)?;
+        .map_err(js_err)
+}
+
+fn parity_json(key: &KeyPair, signed: &rcash_chain::SignedDeploy) -> Result<String, JsValue> {
     let address = key.rev_address().map_err(js_err)?;
     Ok(format!(
-        r#"{{"deployer":"{}","signature":"{}","deployId":"{}","address":"{}"}}"#,
-        signed.deployer_hex, signed.signature_hex, signed.deploy_id, address
+        r#"{{"scheme":"{}","genesisHash":"{}","deployer":"{}","signature":"{}","deployId":"{}","address":"{}"}}"#,
+        signed.scheme.as_str(),
+        signed
+            .domain
+            .and_then(|domain| domain.genesis_hash())
+            .map(|genesis| genesis.to_hex())
+            .unwrap_or_default(),
+        signed.deployer_hex,
+        signed.signature_hex,
+        signed.deploy_id,
+        address
     ))
+}
+
+/// Sign the browser parity fixture under the D-1 genesis domain (test-only).
+#[wasm_bindgen]
+pub fn parity_sign(secret_hex: &str, term: &str) -> Result<String, JsValue> {
+    let key = KeyPair::from_secret_hex(secret_hex).map_err(js_err)?;
+    let domain = DeployDomain::Chain {
+        genesis_hash: GenesisHash::parse_hex(PARITY_GENESIS).map_err(js_err)?,
+    };
+    let signed = key
+        .sign_deploy(parity_data(term)?, &domain)
+        .map_err(js_err)?;
+    parity_json(&key, &signed)
+}
+
+/// Sign the historical protobuf-only parity fixture (test-only).
+#[wasm_bindgen]
+pub fn parity_sign_legacy(secret_hex: &str, term: &str) -> Result<String, JsValue> {
+    let key = KeyPair::from_secret_hex(secret_hex).map_err(js_err)?;
+    let signed = key.sign_deploy_legacy(parity_data(term)?).map_err(js_err)?;
+    parity_json(&key, &signed)
 }
 
 /// A connected wallet and SDK client.
@@ -66,6 +98,9 @@ pub struct Rcash {
     nodes: Vec<String>,
     hostlist: bool,
     shard_id: String,
+    network_id: Option<String>,
+    genesis_hash: Option<String>,
+    legacy_signing: bool,
     phlo_limit: i64,
     phlo_price: i64,
     manifest: Option<Manifest>,
@@ -94,6 +129,9 @@ impl Rcash {
             nodes: Vec::new(),
             hostlist: true,
             shard_id: "/root".to_string(),
+            network_id: None,
+            genesis_hash: None,
+            legacy_signing: false,
             phlo_limit: 1_000_000,
             phlo_price: 1,
             manifest,
@@ -734,10 +772,41 @@ impl Rcash {
             .expect("node URL is valid")
     }
 
+    /// Apply the configured signing scheme: explicit legacy, a trusted genesis pin, or
+    /// D-1 discovery (the client default).
+    fn apply_signing_to(
+        client: &mut Client,
+        legacy: bool,
+        network_id: Option<&str>,
+        genesis_hash: Option<&str>,
+        shard_id: &str,
+    ) {
+        if legacy {
+            client.set_legacy_signing();
+            return;
+        }
+        if let Some(genesis) = genesis_hash {
+            if let Ok(hash) = GenesisHash::parse_hex(genesis) {
+                if let Ok(identity) =
+                    ChainIdentity::new(network_id.map(str::to_string), shard_id.to_string(), hash)
+                {
+                    client.set_network_identity(identity);
+                }
+            }
+        }
+    }
+
     fn build_client(&self, key: KeyPair) -> Client {
         let mut client = Client::with_node(self.build_node(), Some(key))
             .with_shard(self.shard_id.clone())
             .with_phlo(self.phlo_limit, self.phlo_price);
+        Self::apply_signing_to(
+            &mut client,
+            self.legacy_signing,
+            self.network_id.as_deref(),
+            self.genesis_hash.as_deref(),
+            &self.shard_id,
+        );
         if let Some(manifest) = &self.manifest {
             client = client.with_manifest(manifest.clone());
         }
@@ -752,6 +821,13 @@ impl Rcash {
         let mut client = Client::with_node(self.build_node(), None)
             .with_shard(self.shard_id.clone())
             .with_phlo(self.phlo_limit, self.phlo_price);
+        Self::apply_signing_to(
+            &mut client,
+            self.legacy_signing,
+            self.network_id.as_deref(),
+            self.genesis_hash.as_deref(),
+            &self.shard_id,
+        );
         if let Some(manifest) = &self.manifest {
             client = client.with_manifest(manifest.clone());
         }
@@ -769,12 +845,109 @@ impl Rcash {
     /// An unlocked client is updated in place so a live session switches shards without
     /// a re-unlock, and the pool drops any hostlist snapshot filtered for the old shard.
     pub fn set_network(&mut self, shard_id: String, phlo_limit: i64, phlo_price: i64) {
+        if self.genesis_hash.is_some() && self.shard_id != shard_id {
+            // A genesis pin belongs to one shard; switching drops it and returns to
+            // D-1 discovery. Network pins are re-applied with set_network_identity.
+            self.genesis_hash = None;
+            self.network_id = None;
+        }
         self.shard_id = shard_id;
+        self.phlo_limit = phlo_limit;
+        self.phlo_price = phlo_price;
+        let legacy = self.legacy_signing;
+        let network = self.network_id.clone();
+        let genesis = self.genesis_hash.clone();
+        let shard = self.shard_id.clone();
+        if let Some(client) = &mut self.client {
+            client.set_network(shard.clone(), phlo_limit, phlo_price);
+            Self::apply_signing_to(
+                client,
+                legacy,
+                network.as_deref(),
+                genesis.as_deref(),
+                &shard,
+            );
+        }
+    }
+
+    /// Set the trusted shard, network and genesis (D-1) in one call.
+    #[wasm_bindgen(js_name = setNetworkIdentity)]
+    pub fn set_network_identity(
+        &mut self,
+        shard_id: String,
+        network_id: String,
+        genesis_hash: String,
+        phlo_limit: i64,
+        phlo_price: i64,
+    ) -> Result<(), JsValue> {
+        let hash = GenesisHash::parse_hex(&genesis_hash).map_err(js_err)?;
+        let identity = ChainIdentity::new(
+            Some(network_id).filter(|id| !id.is_empty()),
+            shard_id.clone(),
+            hash,
+        )
+        .map_err(js_err)?;
+        self.shard_id = shard_id;
+        self.network_id = identity.network_id.clone();
+        self.genesis_hash = Some(hash.to_hex());
+        self.legacy_signing = false;
         self.phlo_limit = phlo_limit;
         self.phlo_price = phlo_price;
         if let Some(client) = &mut self.client {
             client.set_network(self.shard_id.clone(), phlo_limit, phlo_price);
+            client.set_network_identity(identity);
         }
+        Ok(())
+    }
+
+    /// Pin only the genesis for the current shard (D-1).
+    #[wasm_bindgen(js_name = setGenesis)]
+    pub fn set_genesis(&mut self, genesis_hash: String) -> Result<(), JsValue> {
+        let hash = GenesisHash::parse_hex(&genesis_hash).map_err(js_err)?;
+        self.genesis_hash = Some(hash.to_hex());
+        self.legacy_signing = false;
+        if let Some(client) = &mut self.client {
+            client
+                .set_expected_genesis(&hash.to_hex())
+                .map_err(js_err)?;
+        }
+        Ok(())
+    }
+
+    /// Explicitly use the pre-D-1 preimage. Only for a pre-D-1 endpoint.
+    #[wasm_bindgen(js_name = setLegacySigning)]
+    pub fn set_legacy_signing(&mut self, enabled: bool) {
+        self.legacy_signing = enabled;
+        let network = self.network_id.clone();
+        let genesis = self.genesis_hash.clone();
+        let shard = self.shard_id.clone();
+        if let Some(client) = &mut self.client {
+            if enabled {
+                client.set_legacy_signing();
+            } else if genesis.is_some() {
+                Self::apply_signing_to(
+                    client,
+                    false,
+                    network.as_deref(),
+                    genesis.as_deref(),
+                    &shard,
+                );
+            } else {
+                client.set_signing_policy(SigningPolicy::DomainV1 { expected: None });
+            }
+        }
+    }
+
+    /// The active signing scheme and pins, as JSON.
+    #[wasm_bindgen(js_name = signingDomain)]
+    pub fn signing_domain(&self) -> String {
+        serde_json::json!({
+            "scheme": if self.legacy_signing { "legacyPreD1" } else { "domainV1" },
+            "shardId": self.shard_id,
+            "networkId": self.network_id,
+            "genesisHash": self.genesis_hash,
+        })
+        .to_string()
     }
 
     /// Replace the explicit endpoint list. Accepts a JSON array or comma-separated string.
@@ -1253,7 +1426,7 @@ mod tests {
     fn signs_the_r0a_fixture_identically() {
         let result = parity_sign(&"01".repeat(32), "Nil").expect("sign");
         assert!(
-            result.contains("3044022059126613d09aad982947545c814ee8f4bc44ced6441f70cd8d29840c2d90f78c02206b2e2b145457fd54329096b246e005b64bdaa76ffd94563ec00613bea38d6287"),
+            result.contains("304402207ed03cacd3cb987a3fe4b5b4ce359ca4ce1b012e7e8b0521511ba44451283d1702201995f7c15b9ea260c2746d32950992c03089b07a50cf7c61fb374a91c9ffbce9"),
             "signature: {result}"
         );
         assert!(

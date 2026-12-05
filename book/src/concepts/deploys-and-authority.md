@@ -14,8 +14,25 @@ A deploy contains:
 - the deployer's public key and a secp256k1 signature;
 - a shard id (the devnet uses `/root`; the public testnet uses `/testnet`).
 
-The client builds the deploy, signs the canonical `DeployData` bytes, and posts it to a node.
-The node validates the signature and fee, proposes it, and executes it. The deploy either
+The client builds the deploy, signs Rholo's D-1 preimage, and posts it to a node. The
+preimage is length-framed and binds the destination shard's genesis:
+
+```text
+u16_be(26) || "rchain-deploy-signature-v1" || kind [|| 32-byte genesis] || DeployData proto
+kind = 0 for genesis assembly, 1 for every ingress deploy
+```
+
+The shard id is a name, not an identity: two networks can both use `/root`. The genesis hash
+makes a signature made on one chain invalid on another. The node validates the signature
+against the genesis of the shard the deploy names, checks the fee, proposes it, and executes
+it. A signed vector shared with the node and the browser client is pinned in
+`tests/parity/deploy-signing-d1.json`.
+
+A client configured with a trusted network/shard/genesis compares it with the node before
+signing and refuses an unknown or mismatched identity. The SDK discovers the genesis from
+`GET /api/v1/shards` when no pin is configured; production consumers should pin one. The
+historical protobuf-only preimage is available only through the explicit `--legacy-signing`
+opt-in for a pre-D-1 endpoint. The deploy either
 succeeds, is rejected before execution, or executes and reverts. A revert rolls back tuple
 space and native REV/ERTP state. The fee (phlo) is still charged.
 

@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use rcash_chain::keystore::DevnetKeys;
-use rcash_chain::ChainError;
+use rcash_chain::{ChainError, ChainIdentity, GenesisHash, SigningPolicy};
 use rcash_sdk::Client;
 
 #[derive(Parser, Debug)]
@@ -29,6 +29,22 @@ struct Cli {
     /// Disable hostlist discovery; the pool then uses --node/--nodes only.
     #[arg(long, global = true, env = "RCASH_NO_HOSTLIST")]
     no_hostlist: bool,
+    /// Trusted destination-shard genesis hash (64 hex). D-1 signing compares it with the
+    /// planned node before any signed bytes are produced.
+    #[arg(long, global = true, env = "RCASH_GENESIS")]
+    genesis_hash: Option<String>,
+    /// Trusted network id, compared with the node. Requires --genesis-hash or
+    /// --network-profile.
+    #[arg(long, global = true, env = "RCASH_NETWORK_ID")]
+    network_id: Option<String>,
+    /// Network profile JSON with `networkId`, `shardId` and `genesisBlockHash`
+    /// (for example configs/testnet.json). The profile's shard becomes the signed shard.
+    #[arg(long, global = true, env = "RCASH_NETWORK_PROFILE")]
+    network_profile: Option<PathBuf>,
+    /// Sign the pre-D-1 protobuf-only preimage. Only for an explicitly selected pre-D-1
+    /// endpoint; cannot be combined with a genesis or network pin.
+    #[arg(long, global = true, env = "RCASH_LEGACY_SIGNING")]
+    legacy_signing: bool,
     /// Shard id carried by every signed deploy.
     #[arg(long, global = true, env = "RCASH_SHARD", default_value = "/root")]
     shard_id: String,
@@ -503,7 +519,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         } => {
             let term = read_term(file.clone(), term.clone())?;
             let key = load_key_from(&cli.keys, cli.key.as_deref())?;
-            let client = with_network(Client::with_node(node_client(&cli)?, Some(key)), &cli);
+            let policy = signing_policy(&cli)?;
+            let client = with_network(
+                Client::with_node(node_client(&cli)?, Some(key)),
+                &cli,
+                &policy,
+            );
             if no_wait && op.is_none() {
                 let id = client.submit_term(&term).await?;
                 if cli.json {
@@ -601,28 +622,32 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::ParityFixture { out } => {
             use rcash_chain::deploy::DeployOptions;
-            // A fixed, throwaway key: the fixture is a test vector, not a wallet.
-            let secret = "01".repeat(32);
-            let key = rcash_chain::KeyPair::from_secret_hex(&secret)?;
-            let data = DeployOptions::new("Nil")
-                .timestamp(1_700_000_000_000)
+            use rcash_chain::{DeployDomain, GenesisHash, KeyPair};
+            // The canonical D-1 vector produced by rholo SignedDeployData::sign at
+            // 5a96fe48a. A fixed throwaway scalar: this is a test vector, not a wallet.
+            let secret = format!("{}01", "00".repeat(31));
+            let genesis = "ab".repeat(32);
+            let key = KeyPair::from_secret_hex(&secret)?;
+            let data = DeployOptions::new("@\"test\"!(7)")
+                .timestamp(123_456_789)
                 .phlo(1_000_000, 1)
-                .valid_after_block_number(12_345)
-                .shard_id("/root")
+                .valid_after_block_number(4)
+                .shard_id("/testnet")
                 .build()?;
-            let signed = key.sign_deploy(data)?;
-            let encoded = signed.encoded_hex();
+            let domain = DeployDomain::Chain {
+                genesis_hash: GenesisHash::parse_hex(&genesis)?,
+            };
+            let signed = key.sign_deploy(data, &domain)?;
             let fixture = serde_json::json!({
+                "scheme": signed.scheme.as_str(),
+                "tag": "rchain-deploy-signature-v1",
+                "kind": domain.kind(),
+                "provenance": "rholo SignedDeployData::sign at 5a96fe48a",
+                "data": signed.data,
                 "secret": secret,
-                "data": {
-                    "term": signed.data.term,
-                    "timestamp": signed.data.timestamp,
-                    "phloPrice": signed.data.phlo_price,
-                    "phloLimit": signed.data.phlo_limit,
-                    "validAfterBlockNumber": signed.data.valid_after_block_number,
-                    "shardId": signed.data.shard_id,
-                },
-                "encoded": encoded,
+                "genesisHash": genesis,
+                "protoHex": signed.proto_hex(),
+                "preimageHex": signed.preimage_hex(),
                 "deployer": signed.deployer_hex,
                 "signature": signed.signature_hex,
                 "deployId": signed.deploy_id,
@@ -1627,6 +1652,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             let status = node.seed_status().await?;
             let key = load_key_from(&cli.keys, cli.key.as_deref())?;
             let address = key.rev_address()?;
+            let signing = signing_policy(&cli)?;
+            let shards = node.shards().await;
             let discovery =
                 if node.discovery_mode() == rcash_chain::node::pool::DiscoveryMode::Disabled {
                     Err(ChainError::NoEligibleNode {
@@ -1646,12 +1673,48 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                     "error": error,
                     "nodes": node.nodes(),
                     "stats": node.stats(),
+                    "signing": {
+                        "scheme": signing.scheme_name(),
+                        "identity": signing.identity(),
+                        "genesisHash": signing.genesis_hash().map(|genesis| genesis.to_hex()),
+                        "shards": shards.as_ref().ok(),
+                        "shardsError": shards.as_ref().err().map(ToString::to_string),
+                    },
                 });
                 println!("{value}");
             } else {
                 println!("node: {}", cli.node);
                 println!("status: {status}");
                 println!("key: {address}");
+                println!("signing: {}", signing.scheme_name());
+                match signing.identity() {
+                    Some(identity) => println!(
+                        "identity: network={} shard={} genesis={}",
+                        identity.network_id.as_deref().unwrap_or("-"),
+                        identity.shard_id,
+                        identity.genesis_hash
+                    ),
+                    None => {
+                        println!("identity: discover the destination shard's genesis")
+                    }
+                }
+                match &shards {
+                    Ok(shards) => {
+                        for shard in &shards.shards {
+                            println!(
+                                "shard: {} genesis={} tip={} primary={}",
+                                shard.shard_id,
+                                shard
+                                    .genesis_hash
+                                    .map(|genesis| genesis.to_hex())
+                                    .unwrap_or_else(|| "not fixed".into()),
+                                shard.latest_block_number,
+                                shard.primary
+                            );
+                        }
+                    }
+                    Err(error) => println!("shards: unavailable ({error})"),
+                }
                 match (&report, &error) {
                     (Some(report), _) => {
                         println!(
@@ -1930,15 +1993,85 @@ fn load_v4_manifest(path: &std::path::Path) -> Result<rcash_core::manifest::V4Ma
     rcash_core::manifest::V4Manifest::from_json(&text).map_err(|e| CliError::Usage(e.to_string()))
 }
 
-fn with_network(client: Client, cli: &Cli) -> Client {
+/// Resolve the signing policy from the global flags.
+///
+/// The default is D-1 with genesis discovery. `--network-profile`/`--genesis-hash` pin a
+/// trusted identity; `--legacy-signing` (or `RCASH_SIGNING=legacy`) is the explicit
+/// pre-D-1 opt-in and cannot be combined with a pin.
+fn signing_policy(cli: &Cli) -> Result<SigningPolicy> {
+    let legacy = cli.legacy_signing
+        || std::env::var("RCASH_SIGNING")
+            .map(|value| value.eq_ignore_ascii_case("legacy"))
+            .unwrap_or(false);
+    let pin_requested =
+        cli.genesis_hash.is_some() || cli.network_id.is_some() || cli.network_profile.is_some();
+    if legacy {
+        if pin_requested {
+            return Err(CliError::Usage(
+                "--legacy-signing cannot be combined with a genesis or network pin".into(),
+            ));
+        }
+        return Ok(SigningPolicy::LegacyPreD1);
+    }
+
+    let profile = match &cli.network_profile {
+        Some(path) => {
+            let bytes = std::fs::read(path)
+                .map_err(|e| CliError::Usage(format!("{}: {e}", path.display())))?;
+            Some(
+                ChainIdentity::from_profile_json(&bytes)
+                    .map_err(|e| CliError::Usage(format!("{}: {e}", path.display())))?,
+            )
+        }
+        None => None,
+    };
+    let genesis = cli.genesis_hash.clone().or_else(|| {
+        profile
+            .as_ref()
+            .map(|identity| identity.genesis_hash.to_hex())
+    });
+    let network = cli.network_id.clone().or_else(|| {
+        profile
+            .as_ref()
+            .and_then(|identity| identity.network_id.clone())
+    });
+    let shard = profile
+        .as_ref()
+        .map(|identity| identity.shard_id.clone())
+        .unwrap_or_else(|| cli.shard_id.clone());
+    match genesis {
+        Some(genesis) => {
+            let hash =
+                GenesisHash::parse_hex(&genesis).map_err(|e| CliError::Usage(e.to_string()))?;
+            let identity = ChainIdentity::new(network, shard, hash)
+                .map_err(|e| CliError::Usage(e.to_string()))?;
+            Ok(SigningPolicy::DomainV1 {
+                expected: Some(identity),
+            })
+        }
+        None if cli.network_id.is_some() => Err(CliError::Usage(
+            "--network-id requires --genesis-hash or --network-profile".into(),
+        )),
+        None => Ok(SigningPolicy::DomainV1 { expected: None }),
+    }
+}
+
+fn with_network(client: Client, cli: &Cli, policy: &SigningPolicy) -> Client {
     use rcash_chain::poll::PollPolicy;
-    client
+    let client = client
         .with_shard(cli.shard_id.clone())
         .with_phlo(cli.phlo_limit, cli.phlo_price)
         .with_poll(PollPolicy {
             timeout: std::time::Duration::from_secs(cli.poll_timeout_secs),
             ..PollPolicy::default()
-        })
+        });
+    match policy {
+        SigningPolicy::LegacyPreD1 => client.with_legacy_signing(),
+        SigningPolicy::DomainV1 {
+            expected: Some(identity),
+        } => client.with_network_identity(identity.clone()),
+        SigningPolicy::DomainV1 { expected: None } => client,
+    }
 }
 
 /// Build the pooled node client from the global flags.
@@ -1985,33 +2118,41 @@ fn node_client(cli: &Cli) -> Result<rcash_chain::node::NodeClient> {
 }
 
 fn v4_reader(cli: &Cli) -> Result<Client> {
+    let policy = signing_policy(cli)?;
     Ok(
-        with_network(Client::with_node(node_client(cli)?, None), cli)
+        with_network(Client::with_node(node_client(cli)?, None), cli, &policy)
             .with_v4_manifest(load_v4_manifest(&cli.v4_manifest)?),
     )
 }
 
 fn v4_signing_client(cli: &Cli) -> Result<Client> {
     let key = load_key_from(&cli.keys, cli.key.as_deref())?;
-    Ok(
-        with_network(Client::with_node(node_client(cli)?, Some(key)), cli)
-            .with_v4_manifest(load_v4_manifest(&cli.v4_manifest)?),
+    let policy = signing_policy(cli)?;
+    Ok(with_network(
+        Client::with_node(node_client(cli)?, Some(key)),
+        cli,
+        &policy,
     )
+    .with_v4_manifest(load_v4_manifest(&cli.v4_manifest)?))
 }
 
 fn reader_client(cli: &Cli) -> Result<Client> {
+    let policy = signing_policy(cli)?;
     Ok(
-        with_network(Client::with_node(node_client(cli)?, None), cli)
+        with_network(Client::with_node(node_client(cli)?, None), cli, &policy)
             .with_manifest(load_manifest(&cli.manifest)?),
     )
 }
 
 fn signing_client(cli: &Cli) -> Result<Client> {
     let key = load_key_from(&cli.keys, cli.key.as_deref())?;
-    Ok(
-        with_network(Client::with_node(node_client(cli)?, Some(key)), cli)
-            .with_manifest(load_manifest(&cli.manifest)?),
+    let policy = signing_policy(cli)?;
+    Ok(with_network(
+        Client::with_node(node_client(cli)?, Some(key)),
+        cli,
+        &policy,
     )
+    .with_manifest(load_manifest(&cli.manifest)?))
 }
 
 fn read_term(file: Option<PathBuf>, term: Option<String>) -> Result<String> {

@@ -5,10 +5,13 @@
 
 use futures_util::stream::{self, StreamExt};
 use rcash_chain::deploy::DeployOptions;
+use rcash_chain::node::pool::WritePlan;
 use rcash_chain::node::{DeployStatus, NodeClient};
 use rcash_chain::poll::PollPolicy;
 use rcash_chain::rho_expr::{Reply, RhoValue};
-use rcash_chain::{ChainError, KeyPair, SignedDeploy};
+use rcash_chain::{
+    ChainError, ChainIdentity, DeployDomain, GenesisHash, KeyPair, SignedDeploy, SigningPolicy,
+};
 use rcash_core::manifest::Manifest;
 use rcash_core::CoreError;
 
@@ -39,6 +42,12 @@ struct CachedDeploy {
     /// to the seed; a retry must never move a signed deploy to a different node.
     #[serde(default)]
     node: Option<String>,
+    /// `domainV1` or `legacyPreD1`. Missing on entries written before D-1.
+    #[serde(default)]
+    scheme: Option<String>,
+    /// The genesis the body was signed for. Missing on legacy entries.
+    #[serde(default)]
+    genesis_hash: Option<String>,
 }
 
 /// A connected, signing client.
@@ -51,6 +60,8 @@ pub struct Client {
     poll: PollPolicy,
     manifest: Option<Manifest>,
     v4_manifest: Option<rcash_core::manifest::V4Manifest>,
+    /// D-1 by default; a trusted pin may be attached. Legacy is explicit.
+    signing: SigningPolicy,
 }
 
 impl std::fmt::Debug for Client {
@@ -95,6 +106,7 @@ impl Client {
             poll: PollPolicy::default(),
             manifest: None,
             v4_manifest: None,
+            signing: SigningPolicy::default(),
         })
     }
 
@@ -109,6 +121,7 @@ impl Client {
             poll: PollPolicy::default(),
             manifest: None,
             v4_manifest: None,
+            signing: SigningPolicy::default(),
         })
     }
 
@@ -123,6 +136,7 @@ impl Client {
             poll: PollPolicy::default(),
             manifest: None,
             v4_manifest: None,
+            signing: SigningPolicy::default(),
         }
     }
 
@@ -163,9 +177,75 @@ impl Client {
 
     /// Change the deploy shard. The pool invalidates its hostlist snapshot, because the
     /// entries were filtered for the old shard.
+    ///
+    /// A trusted genesis pin belongs to exactly one shard, so switching to a different
+    /// shard drops the pin and returns to D-1 discovery. Re-pin after switching.
     pub fn set_shard(&mut self, shard: impl Into<String>) {
-        self.shard_id = shard.into();
+        let shard = shard.into();
+        if let SigningPolicy::DomainV1 {
+            expected: Some(identity),
+        } = &self.signing
+        {
+            if identity.shard_id != shard {
+                self.signing = SigningPolicy::DomainV1 { expected: None };
+            }
+        }
+        self.shard_id = shard;
         self.node.set_expected_shard(self.shard_id.clone());
+    }
+
+    /// Attach the trusted network/shard/genesis. The identity's shard becomes the client's
+    /// shard, and the node pool rejects another network or shard.
+    pub fn with_network_identity(mut self, identity: ChainIdentity) -> Self {
+        self.set_network_identity(identity);
+        self
+    }
+
+    pub fn set_network_identity(&mut self, identity: ChainIdentity) {
+        self.shard_id = identity.shard_id.clone();
+        self.node.set_expected_shard(self.shard_id.clone());
+        if let Some(network) = &identity.network_id {
+            self.node.set_expected_network(network.clone());
+        }
+        self.signing = SigningPolicy::DomainV1 {
+            expected: Some(identity),
+        };
+    }
+
+    /// Pin only the genesis for the current shard.
+    pub fn with_expected_genesis(mut self, genesis_hex: &str) -> Result<Self, ChainError> {
+        self.set_expected_genesis(genesis_hex)?;
+        Ok(self)
+    }
+
+    pub fn set_expected_genesis(&mut self, genesis_hex: &str) -> Result<(), ChainError> {
+        let genesis = GenesisHash::parse_hex(genesis_hex)?;
+        // Keep a network pin the caller already configured.
+        let network = self.signing.identity().and_then(|id| id.network_id.clone());
+        let identity = ChainIdentity::new(network, self.shard_id.clone(), genesis)?;
+        self.signing = SigningPolicy::DomainV1 {
+            expected: Some(identity),
+        };
+        Ok(())
+    }
+
+    /// Explicitly sign the historical pre-D-1 preimage. Only for a pre-D-1 endpoint.
+    pub fn with_legacy_signing(mut self) -> Self {
+        self.set_legacy_signing();
+        self
+    }
+
+    pub fn set_legacy_signing(&mut self) {
+        self.signing = SigningPolicy::LegacyPreD1;
+    }
+
+    pub fn signing_policy(&self) -> &SigningPolicy {
+        &self.signing
+    }
+
+    /// Replace the whole signing policy (used by language bindings to reset to discovery).
+    pub fn set_signing_policy(&mut self, policy: SigningPolicy) {
+        self.signing = policy;
     }
 
     /// Set the shard and phlo used by signed writes in one call.
@@ -197,7 +277,12 @@ impl Client {
         self.signing_key()?.rev_address()
     }
 
-    /// Sign a term as a deploy without submitting it.
+    /// Sign a term as a deploy for the configured trusted genesis, without submitting it.
+    ///
+    /// This is synchronous and contactless. A D-1 client with no pin cannot know the
+    /// destination genesis here; pin one with [`Self::set_network_identity`] or
+    /// [`Self::set_expected_genesis`], or use a deploy method, which discovers and
+    /// verifies the node's genesis before signing.
     ///
     /// `valid_after_block_number` anchors the deploy's 50-block lifespan; pass the current
     /// tip, not 0, or the node pools a deploy that can never be proposed.
@@ -206,7 +291,59 @@ impl Client {
         term: &str,
         valid_after_block_number: i64,
     ) -> Result<SignedDeploy, ChainError> {
-        self.sign_term_at(term, valid_after_block_number, self.phlo_price)
+        let domain = self.pinned_domain()?;
+        self.sign_term_at(term, valid_after_block_number, self.phlo_price, domain)
+    }
+
+    /// Sign for an explicit genesis without changing the client's policy.
+    pub fn sign_term_for_genesis(
+        &self,
+        term: &str,
+        valid_after_block_number: i64,
+        genesis_hex: &str,
+    ) -> Result<SignedDeploy, ChainError> {
+        let genesis = GenesisHash::parse_hex(genesis_hex)?;
+        self.sign_term_at(
+            term,
+            valid_after_block_number,
+            self.phlo_price,
+            Some(DeployDomain::Chain {
+                genesis_hash: genesis,
+            }),
+        )
+    }
+
+    /// Sign the bare protobuf preimage. Only for an explicitly chosen pre-D-1 endpoint.
+    pub fn sign_term_legacy(
+        &self,
+        term: &str,
+        valid_after_block_number: i64,
+    ) -> Result<SignedDeploy, ChainError> {
+        self.sign_term_at(term, valid_after_block_number, self.phlo_price, None)
+    }
+
+    /// The domain a synchronous signature must use, or a refusal.
+    fn pinned_domain(&self) -> Result<Option<DeployDomain>, ChainError> {
+        match &self.signing {
+            SigningPolicy::LegacyPreD1 => Ok(None),
+            SigningPolicy::DomainV1 {
+                expected: Some(identity),
+            } => {
+                if identity.shard_id != self.shard_id {
+                    return Err(ChainError::SigningShardMismatch {
+                        expected: identity.shard_id.clone(),
+                        actual: self.shard_id.clone(),
+                    });
+                }
+                Ok(Some(identity.chain_domain()))
+            }
+            SigningPolicy::DomainV1 { expected: None } => {
+                Err(ChainError::SigningDomainUnconfigured {
+                    detail: "no trusted genesis pin; set one or use a deploy method that verifies the node"
+                        .into(),
+                })
+            }
+        }
     }
 
     /// Sign at an explicit anchor and price — the values a `WritePlan` chose.
@@ -215,19 +352,75 @@ impl Client {
         term: &str,
         valid_after_block_number: i64,
         phlo_price: i64,
+        domain: Option<DeployDomain>,
     ) -> Result<SignedDeploy, ChainError> {
         let data = DeployOptions::new(term)
             .shard_id(self.shard_id.clone())
             .valid_after_block_number(valid_after_block_number)
             .phlo(self.phlo_limit, phlo_price)
             .build()?;
-        self.signing_key()?.sign_deploy(data)
+        let key = self.signing_key()?;
+        match domain {
+            Some(domain) => key.sign_deploy(data, &domain),
+            None => key.sign_deploy_legacy(data),
+        }
+    }
+
+    /// Plan a write and resolve the domain to sign under.
+    ///
+    /// D-1 reads the destination shard's genesis from the planned node and refuses if a
+    /// trusted pin disagrees. No signed bytes leave the client before this returns.
+    async fn plan_write_for_signing(
+        &self,
+    ) -> Result<(WritePlan, Option<DeployDomain>), ChainError> {
+        match &self.signing {
+            SigningPolicy::LegacyPreD1 => {
+                let plan = self.node.plan_write(self.phlo_price).await?;
+                Ok((plan, None))
+            }
+            SigningPolicy::DomainV1 { expected } => {
+                if let Some(identity) = expected {
+                    if identity.shard_id != self.shard_id {
+                        return Err(ChainError::SigningShardMismatch {
+                            expected: identity.shard_id.clone(),
+                            actual: self.shard_id.clone(),
+                        });
+                    }
+                }
+                let plan = self
+                    .node
+                    .plan_write_checked(self.phlo_price, expected.as_ref())
+                    .await?;
+                let genesis =
+                    plan.genesis_hash
+                        .ok_or_else(|| ChainError::SigningDomainUnconfigured {
+                            detail: "the planned node did not report a destination-shard genesis"
+                                .into(),
+                        })?;
+                if let Some(identity) = expected {
+                    if genesis != identity.genesis_hash {
+                        return Err(ChainError::GenesisMismatch {
+                            base: plan.base.clone(),
+                            shard: identity.shard_id.clone(),
+                            expected: identity.genesis_hash.to_hex(),
+                            actual: genesis.to_hex(),
+                        });
+                    }
+                }
+                Ok((
+                    plan,
+                    Some(DeployDomain::Chain {
+                        genesis_hash: genesis,
+                    }),
+                ))
+            }
+        }
     }
 
     /// Submit a term and wait until it is processed and its block is final.
     pub async fn deploy_term(&self, term: &str) -> Result<DeployOutcome, ChainError> {
-        let plan = self.node.plan_write(self.phlo_price).await?;
-        let signed = self.sign_term_at(term, plan.anchor, plan.phlo_price)?;
+        let (plan, domain) = self.plan_write_for_signing().await?;
+        let signed = self.sign_term_at(term, plan.anchor, plan.phlo_price, domain)?;
         let body = serde_json::to_string(&signed.request_body())?;
         let deploy_id = signed.deploy_id.clone();
         self.node.bind_write(&deploy_id, &plan.base);
@@ -339,6 +532,7 @@ impl Client {
                     .node
                     .clone()
                     .unwrap_or_else(|| self.node.base_url().to_string());
+                self.validate_cached_domain(op, &entry, &base).await?;
                 self.node.bind_write(&entry.deploy_id, &base);
                 match self.node.deploy_status(&entry.deploy_id).await {
                     Ok(status) if status.is_processed() => {
@@ -366,14 +560,19 @@ impl Client {
                 entry.deploy_id
             }
             None => {
-                let plan = self.node.plan_write(self.phlo_price).await?;
-                let signed = self.sign_term_at(term, plan.anchor, plan.phlo_price)?;
+                let (plan, domain) = self.plan_write_for_signing().await?;
+                let signed = self.sign_term_at(term, plan.anchor, plan.phlo_price, domain)?;
                 let body = serde_json::to_string(&signed.request_body())?;
                 let entry = CachedDeploy {
                     term: term.to_string(),
                     deploy_id: signed.deploy_id.clone(),
                     body: body.clone(),
                     node: Some(plan.base.clone()),
+                    scheme: Some(signed.scheme.as_str().to_string()),
+                    genesis_hash: signed
+                        .domain
+                        .and_then(|domain| domain.genesis_hash())
+                        .map(|genesis| genesis.to_hex()),
                 };
                 let bytes = serde_json::to_vec(&entry)?;
                 let tmp = path.with_extension("json.tmp");
@@ -396,6 +595,79 @@ impl Client {
 
         let status = self.node.wait_processed(&deploy_id, self.poll).await?;
         self.finish_outcome(deploy_id, status).await
+    }
+
+    /// A cached body may only be replayed under the scheme and genesis it was signed for.
+    ///
+    /// A D-1 client never replays pre-D-1 bytes, and it re-checks the node's genesis before
+    /// re-POSTing, so an operation cache cannot carry a deploy across a chain replacement.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn validate_cached_domain(
+        &self,
+        op: &str,
+        entry: &CachedDeploy,
+        base: &str,
+    ) -> Result<(), ChainError> {
+        let cached = entry.scheme.as_deref().unwrap_or("legacyPreD1");
+        match &self.signing {
+            SigningPolicy::LegacyPreD1 => {
+                if cached != "legacyPreD1" {
+                    return Err(ChainError::CachedSigningDomainMismatch {
+                        op: op.to_string(),
+                        cached: cached.to_string(),
+                        current: "legacyPreD1".to_string(),
+                    });
+                }
+                Ok(())
+            }
+            SigningPolicy::DomainV1 { expected } => {
+                if cached != "domainV1" {
+                    return Err(ChainError::CachedSigningDomainMismatch {
+                        op: op.to_string(),
+                        cached: cached.to_string(),
+                        current: "domainV1".to_string(),
+                    });
+                }
+                let cached_genesis = entry.genesis_hash.clone().ok_or_else(|| {
+                    ChainError::CachedSigningDomainMismatch {
+                        op: op.to_string(),
+                        cached: "domainV1 without a genesis".to_string(),
+                        current: "domainV1".to_string(),
+                    }
+                })?;
+                if let Some(identity) = expected {
+                    if identity.shard_id != self.shard_id {
+                        return Err(ChainError::SigningShardMismatch {
+                            expected: identity.shard_id.clone(),
+                            actual: self.shard_id.clone(),
+                        });
+                    }
+                    if cached_genesis != identity.genesis_hash.to_hex() {
+                        return Err(ChainError::GenesisMismatch {
+                            base: base.to_string(),
+                            shard: identity.shard_id.clone(),
+                            expected: identity.genesis_hash.to_hex(),
+                            actual: cached_genesis,
+                        });
+                    }
+                    self.node.verify_identity_on(base, identity, None).await?;
+                } else {
+                    let actual = self
+                        .node
+                        .shard_genesis_on(base, &self.shard_id, None)
+                        .await?;
+                    if actual.to_hex() != cached_genesis {
+                        return Err(ChainError::GenesisMismatch {
+                            base: base.to_string(),
+                            shard: self.shard_id.clone(),
+                            expected: cached_genesis,
+                            actual: actual.to_hex(),
+                        });
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -421,8 +693,8 @@ impl Client {
 
     /// Submit a term without waiting.
     pub async fn submit_term(&self, term: &str) -> Result<String, ChainError> {
-        let plan = self.node.plan_write(self.phlo_price).await?;
-        let signed = self.sign_term_at(term, plan.anchor, plan.phlo_price)?;
+        let (plan, domain) = self.plan_write_for_signing().await?;
+        let signed = self.sign_term_at(term, plan.anchor, plan.phlo_price, domain)?;
         let body = serde_json::to_string(&signed.request_body())?;
         let deploy_id = signed.deploy_id.clone();
         self.node.bind_write(&deploy_id, &plan.base);

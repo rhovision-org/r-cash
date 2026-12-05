@@ -23,6 +23,10 @@ Most examples assume a running devnet with the components installed
 | `--keys PATH` | Keystore file (default `.devnet/keys.json`) |
 | `--key NAME` | Key to sign with |
 | `--shard-id ID` | Shard id; devnet `/root`, testnet `/testnet` |
+| `--genesis-hash HEX` | Trusted destination-shard genesis (64 hex); D-1 signing refuses a mismatch before signing |
+| `--network-id ID` | Trusted network id, used with `--genesis-hash` or a profile |
+| `--network-profile PATH` | JSON profile with `networkId`, `shardId` and `genesisBlockHash` (for example `configs/testnet.json`) |
+| `--legacy-signing` | Sign the pre-D-1 protobuf-only preimage; only for an explicitly selected pre-D-1 endpoint |
 | `--v4-manifest PATH` | Component manifest |
 | `--display-currency CODE` | Human display currency (USD default); `RCASH_DISPLAY_CURRENCY` also works |
 | `--json` | Machine-readable output |
@@ -240,18 +244,28 @@ Discovery errors are configuration or transport facts, not protocol refusals. Th
 
 ## Signature parity
 
-The client signs the node's `DeployData` bytes with the node's secp256k1 path. Parity is a
+The client signs Rholo's D-1 deploy preimage with the node's secp256k1 path. Parity is a
 blocking gate:
 
 ```sh
 cargo test --workspace --exclude rcash-wasm
-rcash parity-fixture /tmp/rcash-parity.json
-cd tests/parity && npm ci && node sign-parity.mjs /tmp/rcash-parity.json
+make signing-parity
 ```
 
+`make signing-parity` regenerates the vector with `rcash parity-fixture` and checks both the
+committed `tests/parity/deploy-signing-d1.json` and the regenerated fixture with the
+independent TypeScript signer. The JSON records the proto bytes, the length-framed preimage,
+the deployer, the DER signature and the deploy id. The vector was produced by Rholo's Rust
+signer at `5a96fe48a` and is shared with the node and browser client.
+
+The parity fixture is D-1 only. The legacy path is covered by
+`KeyPair::sign_deploy_legacy`, `Client::sign_term_legacy` and `rcash --legacy-signing` for an
+explicitly chosen pre-D-1 endpoint. It is never selected implicitly.
+
 The tests pin the node's REV address vector, the secp256k1 known-answer signature, the
-DeployData golden bytes, byte-identical Rust/TypeScript output and byte-identical native/wasm
-output. Signing is deterministic (RFC-6979); a mismatch is a defect, not a tolerance.
+DeployData golden bytes, the D-1 framing, byte-identical Rust/TypeScript output and
+byte-identical native/wasm output. Signing is deterministic (RFC-6979); a mismatch is a
+defect, not a tolerance.
 
 ## MetaMask
 
