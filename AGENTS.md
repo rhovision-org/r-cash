@@ -222,6 +222,18 @@ first.
 - `make signing-parity` checks the shared D-1 vector with the independent TypeScript signer;
   `make d1-node-test` runs the disposable-node acceptance (needs `RCASH_D1_*` and a D-1 node
   with the rholo#727 HTTP fix).
+- A deploy is provisional until a finalized block on the **signed** genesis contains it and
+  omits it from `rejectedDeploys`. `ProcessedWithSuccess`, HTTP 200, a timeout, a 503 and an
+  ambiguous reply are not success. `DeployOutcome::is_success` requires the verified
+  inclusion; a raw `DeployStatus` never does.
+- Persist the receipt before the request: the native op cache writes the signed body and chain
+  binding before POST, and the web journal writes the opId and chain identity before the WASM
+  call. If either write is refused, send nothing. Uncached `deploy_term` / `submit_term` carry
+  no durable receipt; use `deploy_term_cached` or an operation id.
+- Retry a write only with the same opId or cached bytes, never re-submit signed bytes to a
+  different node, and never auto-retry a timeout. An ambiguous journal outcome is `unknown`,
+  not `failed`. Re-check the destination genesis at the terminal check. See
+  `book/src/trust/client-hardening.md`.
 - `validAfterBlockNumber` anchors a 50-block lifespan. A deploy anchored at 0 is never
   proposed.
 - `explore-deploy` has no block context; freshness-gated reads must be signed deploys.
@@ -241,6 +253,14 @@ first.
 - [ ] `book/` and `README.md` are updated for user-visible changes.
 - [ ] `make docs-check` passes.
 - [ ] No stale references to removed files, no secrets, no invented status claims.
+- [ ] Value-moving client changes persist a receipt before submit and report success only
+      from a finalized, non-rejected block on the signed genesis; ambiguous outcomes are
+      `unknown`.
+- [ ] A refused journal or cache write sends nothing, and a regression test covers it.
+- [ ] Regression tests include a lost-response case and a `rejectedDeploys` /
+      missing-inclusion case. No test passes only on a retry.
+- [ ] Fixtures use per-test keys and state and record the pinned node commit, digest and SDK
+      HEAD.
 
 If a check cannot run (no devnet, no Lean, no testnet), say so explicitly and report the
 result as blocked or not run. Do not report an unrun check as passing.

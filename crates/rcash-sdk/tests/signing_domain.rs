@@ -2,6 +2,8 @@
 //! refuses a mismatched or unknown identity without posting, and keeps the pre-D-1 preimage
 //! behind an explicit opt-in.
 
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -74,6 +76,19 @@ fn processed_body() -> String {
     .to_string()
 }
 
+fn block_body(sig: &str, shard: &str) -> String {
+    serde_json::json!({
+        "blockInfo": {
+            "blockHash": "beef",
+            "blockNumber": 1,
+            "shardId": shard,
+            "rejectedDeploys": []
+        },
+        "deploys": [{"sig": sig, "errored": false, "systemDeployError": ""}]
+    })
+    .to_string()
+}
+
 fn key() -> KeyPair {
     KeyPair::from_secret_hex(&"01".repeat(32)).unwrap()
 }
@@ -119,6 +134,7 @@ fn serving(
 ) -> impl Fn(&HttpRequest) -> Result<HttpResponse, ChainError> {
     let shard = shard.to_string();
     let genesis = genesis.to_string();
+    let sig = Arc::new(Mutex::new(String::new()));
     move |request: &HttpRequest| {
         if request.url.ends_with("/api/v1/status") {
             Ok(response(200, status_body(&shard)))
@@ -127,7 +143,10 @@ fn serving(
         } else if request.url.ends_with("/api/v1/deploy") {
             Ok(response(200, "Deployed"))
         } else if request.url.contains("/deploy-status/") {
+            *sig.lock().unwrap() = request.url.rsplit('/').next().unwrap_or("").to_string();
             Ok(response(200, processed_body()))
+        } else if request.url.contains("/api/v1/block/") {
+            Ok(response(200, block_body(&sig.lock().unwrap(), &shard)))
         } else if request.url.contains("/api/is-finalized/") {
             Ok(response(200, "true"))
         } else {
@@ -292,6 +311,134 @@ async fn a_legacy_cache_entry_is_refused_under_d1() {
     );
     assert!(post_urls(&log).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A per-test temporary directory, removed on drop so tests cannot share a cache.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "rcash-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn a_lost_response_is_retried_from_the_persisted_receipt() {
+    let dir = TempDir::new("lost-response");
+    let cache_path = dir.0.join("op.json");
+    let posts = Arc::new(AtomicUsize::new(0));
+    let bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let sig = Arc::new(Mutex::new(String::new()));
+    let counter = posts.clone();
+    let captured = bodies.clone();
+    let seen = sig.clone();
+    let (client, _log) = client(move |request| {
+        if request.url.ends_with("/api/v1/status") {
+            Ok(response(200, status_body("/root")))
+        } else if request.url.ends_with("/api/v1/shards") {
+            Ok(response(200, shards_body(Some(&"ab".repeat(32)), "/root")))
+        } else if request.url.ends_with("/api/v1/deploy") {
+            captured
+                .lock()
+                .unwrap()
+                .push(request.body.clone().unwrap_or_default());
+            assert!(
+                cache_path.exists(),
+                "the receipt must be durable before the POST"
+            );
+            let attempt = counter.fetch_add(1, Ordering::SeqCst);
+            if attempt == 0 {
+                Err(ChainError::Transport("response lost".into()))
+            } else {
+                Ok(response(200, "Deployed"))
+            }
+        } else if request.url.contains("/deploy-status/") {
+            let id = request.url.rsplit('/').next().unwrap_or("").to_string();
+            *seen.lock().unwrap() = id;
+            if counter.load(Ordering::SeqCst) >= 2 {
+                Ok(response(200, processed_body()))
+            } else {
+                Ok(response(200, r#"{"NotProcessed":{"status":"pooled"}}"#))
+            }
+        } else if request.url.contains("/api/v1/block/") {
+            Ok(response(200, block_body(&seen.lock().unwrap(), "/root")))
+        } else if request.url.contains("/api/is-finalized/") {
+            Ok(response(200, "true"))
+        } else {
+            panic!("unexpected URL {}", request.url)
+        }
+    });
+
+    let first = client.deploy_term_cached("Nil", "op", &dir.0).await;
+    assert!(matches!(first, Err(ChainError::Transport(_))), "{first:?}");
+    let second = client
+        .deploy_term_cached("Nil", "op", &dir.0)
+        .await
+        .unwrap();
+    assert!(second.is_success());
+
+    assert_eq!(posts.load(Ordering::SeqCst), 2);
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0], bodies[1], "the retry reuses the signed bytes");
+}
+
+#[tokio::test]
+async fn a_refused_receipt_sends_nothing() {
+    let path = std::env::temp_dir().join(format!("rcash-refused-receipt-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    std::fs::write(&path, b"not a directory").unwrap();
+    let (client, log) = client(|request| panic!("nothing may be sent: {}", request.url));
+
+    let error = client
+        .deploy_term_cached("Nil", "op", &path)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ChainError::Transport(_)), "{error:?}");
+    assert!(
+        log.lock().unwrap().is_empty(),
+        "a refused receipt must send nothing"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test]
+async fn an_uncached_lost_response_is_not_retried() {
+    let posts = Arc::new(AtomicUsize::new(0));
+    let counter = posts.clone();
+    let (client, _log) = client(move |request| {
+        if request.url.ends_with("/api/v1/status") {
+            Ok(response(200, status_body("/root")))
+        } else if request.url.ends_with("/api/v1/shards") {
+            Ok(response(200, shards_body(Some(&"ab".repeat(32)), "/root")))
+        } else if request.url.ends_with("/api/v1/deploy") {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Err(ChainError::Transport("response lost".into()))
+        } else {
+            panic!("unexpected URL {}", request.url)
+        }
+    });
+
+    let error = client.deploy_term("Nil").await.unwrap_err();
+    assert!(matches!(error, ChainError::Transport(_)), "{error:?}");
+    assert_eq!(
+        posts.load(Ordering::SeqCst),
+        1,
+        "an uncached submit has no receipt to retry from"
+    );
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@
 use futures_util::stream::{self, StreamExt};
 use rcash_chain::deploy::DeployOptions;
 use rcash_chain::node::pool::WritePlan;
-use rcash_chain::node::{DeployStatus, NodeClient};
+use rcash_chain::node::{DeployStatus, NodeClient, VerifiedInclusion};
 use rcash_chain::poll::PollPolicy;
 use rcash_chain::rho_expr::{Reply, RhoValue};
 use rcash_chain::{
@@ -78,18 +78,42 @@ impl std::fmt::Debug for Client {
 #[derive(Clone, Debug)]
 pub struct DeployOutcome {
     pub deploy_id: String,
+    /// The node's provisional status. Never treat this alone as success.
     pub status: DeployStatus,
-    /// True only when the node says the containing block is final.
+    /// True only when the containing block was confirmed final on the signed chain.
     pub finalized: bool,
+    /// The verified inclusion: the deploy is in a finalized block on the signed genesis and
+    /// is not in `rejectedDeploys`. Present only when `finalized` is true.
+    pub inclusion: Option<VerifiedInclusion>,
 }
 
 impl DeployOutcome {
+    /// Success requires the node's success status **and** a verified, non-errored
+    /// inclusion in a finalized block on the signed chain.
     pub fn is_success(&self) -> bool {
         self.status.is_success()
+            && self
+                .inclusion
+                .as_ref()
+                .is_some_and(|inclusion| !inclusion.errored)
     }
 
+    /// The block that carries the deploy. Uses the verified inclusion when present;
+    /// otherwise this is only a diagnostic hint from the provisional status.
     pub fn block_hash(&self) -> Option<&str> {
-        self.status.block().map(|b| b.block_hash.as_str())
+        self.inclusion
+            .as_ref()
+            .map(|inclusion| inclusion.block_hash.as_str())
+            .or_else(|| self.status.block().map(|block| block.block_hash.as_str()))
+    }
+
+    /// The decoded deploy result, only when the outcome is a verified success.
+    pub fn result(&self) -> Option<&[serde_json::Value]> {
+        if self.is_success() {
+            self.status.deploy_result()
+        } else {
+            None
+        }
     }
 }
 
@@ -291,6 +315,7 @@ impl Client {
         term: &str,
         valid_after_block_number: i64,
     ) -> Result<SignedDeploy, ChainError> {
+        self.require_valid_anchor(valid_after_block_number)?;
         let domain = self.pinned_domain()?;
         self.sign_term_at(term, valid_after_block_number, self.phlo_price, domain)
     }
@@ -302,6 +327,7 @@ impl Client {
         valid_after_block_number: i64,
         genesis_hex: &str,
     ) -> Result<SignedDeploy, ChainError> {
+        self.require_valid_anchor(valid_after_block_number)?;
         let genesis = GenesisHash::parse_hex(genesis_hex)?;
         self.sign_term_at(
             term,
@@ -319,7 +345,17 @@ impl Client {
         term: &str,
         valid_after_block_number: i64,
     ) -> Result<SignedDeploy, ChainError> {
+        self.require_valid_anchor(valid_after_block_number)?;
         self.sign_term_at(term, valid_after_block_number, self.phlo_price, None)
+    }
+
+    /// The platform never proposes a deploy anchored at block 0, so refuse it here rather
+    /// than pool a deploy that can never be included.
+    fn require_valid_anchor(&self, anchor: i64) -> Result<(), ChainError> {
+        if anchor < 1 {
+            return Err(ChainError::InvalidAnchor { anchor });
+        }
+        Ok(())
     }
 
     /// The domain a synchronous signature must use, or a refusal.
@@ -417,7 +453,12 @@ impl Client {
         }
     }
 
-    /// Submit a term and wait until it is processed and its block is final.
+    /// Submit a term and wait until it is processed and its inclusion is verified.
+    ///
+    /// Returns `Ok` with `finalized == false` when processing is known but a finalized,
+    /// non-rejected inclusion could not be verified before the poll timeout. Only
+    /// [`DeployOutcome::is_success`] is safe evidence of an effect: a merge can still reject
+    /// a deploy the node reported as processed.
     pub async fn deploy_term(&self, term: &str) -> Result<DeployOutcome, ChainError> {
         let (plan, domain) = self.plan_write_for_signing().await?;
         let signed = self.sign_term_at(term, plan.anchor, plan.phlo_price, domain)?;
@@ -428,19 +469,9 @@ impl Client {
             .deploy_body_on(&plan.base, &body, &deploy_id, term.len())
             .await?;
         let status = self.node.wait_processed(&deploy_id, self.poll).await?;
-        let mut finalized = false;
-        if let Some(block) = status.block() {
-            finalized = self
-                .node
-                .wait_finalized(&block.block_hash, self.poll)
-                .await
-                .is_ok();
-        }
-        Ok(DeployOutcome {
-            deploy_id,
-            status,
-            finalized,
-        })
+        let terminal = self.terminal_identity(domain.and_then(|domain| domain.genesis_hash()))?;
+        self.finish_outcome(deploy_id, status, terminal.as_ref())
+            .await
     }
 
     /// Deploy independent terms with bounded concurrency, preserving input order.
@@ -520,7 +551,7 @@ impl Client {
             Err(e) => return Err(ChainError::Transport(format!("op cache: {e}"))),
         };
 
-        let deploy_id = match cached {
+        let (deploy_id, terminal) = match cached {
             Some(entry) => {
                 if entry.term != term {
                     return Err(ChainError::Decode(format!(
@@ -534,9 +565,17 @@ impl Client {
                     .unwrap_or_else(|| self.node.base_url().to_string());
                 self.validate_cached_domain(op, &entry, &base).await?;
                 self.node.bind_write(&entry.deploy_id, &base);
+                let cached_genesis = entry
+                    .genesis_hash
+                    .as_deref()
+                    .map(GenesisHash::parse_hex)
+                    .transpose()?;
+                let terminal = self.terminal_identity(cached_genesis)?;
                 match self.node.deploy_status(&entry.deploy_id).await {
                     Ok(status) if status.is_processed() => {
-                        return self.finish_outcome(entry.deploy_id, status).await;
+                        return self
+                            .finish_outcome(entry.deploy_id, status, terminal.as_ref())
+                            .await;
                     }
                     Ok(_) | Err(ChainError::Decode(_)) => {
                         match self
@@ -557,11 +596,13 @@ impl Client {
                     }
                     Err(e) => return Err(e),
                 }
-                entry.deploy_id
+                (entry.deploy_id, terminal)
             }
             None => {
                 let (plan, domain) = self.plan_write_for_signing().await?;
                 let signed = self.sign_term_at(term, plan.anchor, plan.phlo_price, domain)?;
+                let terminal =
+                    self.terminal_identity(domain.and_then(|domain| domain.genesis_hash()))?;
                 let body = serde_json::to_string(&signed.request_body())?;
                 let entry = CachedDeploy {
                     term: term.to_string(),
@@ -589,12 +630,13 @@ impl Client {
                     Ok(()) | Err(ChainError::Duplicate { .. }) => {}
                     Err(e) => return Err(e),
                 }
-                signed.deploy_id
+                (signed.deploy_id, terminal)
             }
         };
 
         let status = self.node.wait_processed(&deploy_id, self.poll).await?;
-        self.finish_outcome(deploy_id, status).await
+        self.finish_outcome(deploy_id, status, terminal.as_ref())
+            .await
     }
 
     /// A cached body may only be replayed under the scheme and genesis it was signed for.
@@ -670,24 +712,64 @@ impl Client {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    /// The trusted identity to re-check after finality.
+    ///
+    /// A pinned policy supplies its identity. A D-1 discovery client builds one from the
+    /// genesis it signed, so a chain reset is caught at the terminal check. Legacy signing
+    /// has no genesis and cannot detect a replacement chain; inclusion and
+    /// `rejectedDeploys` are still verified.
+    fn terminal_identity(
+        &self,
+        genesis: Option<GenesisHash>,
+    ) -> Result<Option<ChainIdentity>, ChainError> {
+        match &self.signing {
+            SigningPolicy::LegacyPreD1 => Ok(None),
+            SigningPolicy::DomainV1 {
+                expected: Some(identity),
+            } => Ok(Some(identity.clone())),
+            SigningPolicy::DomainV1 { expected: None } => {
+                let genesis = genesis.ok_or_else(|| ChainError::SigningDomainUnconfigured {
+                    detail: "the signed deploy has no genesis to verify at the terminal check"
+                        .into(),
+                })?;
+                Ok(Some(ChainIdentity::new(
+                    None,
+                    self.shard_id.clone(),
+                    genesis,
+                )?))
+            }
+        }
+    }
+
     async fn finish_outcome(
         &self,
         deploy_id: String,
         status: DeployStatus,
+        terminal: Option<&ChainIdentity>,
     ) -> Result<DeployOutcome, ChainError> {
         let mut finalized = false;
-        if let Some(block) = status.block() {
-            finalized = self
+        let mut inclusion = None;
+        if status.is_processed() {
+            match self
                 .node
-                .wait_finalized(&block.block_hash, self.poll)
+                .verify_inclusion(&deploy_id, &status, terminal, self.poll)
                 .await
-                .is_ok();
+            {
+                Ok(verified) => {
+                    finalized = true;
+                    inclusion = Some(verified);
+                }
+                // A non-final or unverifiable inclusion is not success, but the deploy id is
+                // still reportable so a caller can keep its receipt and check again later.
+                Err(ChainError::StillUnknown { .. }) => finalized = false,
+                Err(error) => return Err(error),
+            }
         }
         Ok(DeployOutcome {
             deploy_id,
             status,
             finalized,
+            inclusion,
         })
     }
 
@@ -738,12 +820,23 @@ impl Client {
     pub(crate) async fn signed_value(&self, term: &str) -> Result<RhoValue, ChainError> {
         let outcome = self.deploy_term(term).await?;
         // A processed deploy is not an accepted effect. A merge can reject it, so a
-        // value-moving call must not report success before its block is finalized.
+        // value-moving call must not report success before its block is finalized and its
+        // inclusion is verified.
         if !outcome.finalized {
             return Err(ChainError::StillUnknown {
                 deploy_id: outcome.deploy_id.clone(),
-                last: "processed but not finalized".into(),
+                last: "processed but not verified included at a finalized block".into(),
             });
+        }
+        if let Some(inclusion) = &outcome.inclusion {
+            if inclusion.errored {
+                return Err(ChainError::DeployFailed {
+                    error: inclusion.system_deploy_error.clone().unwrap_or_else(|| {
+                        "the deploy is listed as errored in its inclusion block".into()
+                    }),
+                    block_hash: Some(inclusion.block_hash.clone()),
+                });
+            }
         }
         match &outcome.status {
             DeployStatus::ProcessedWithSuccess { deploy_result, .. } => {

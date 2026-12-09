@@ -23,7 +23,15 @@ export interface JournalEntry {
   expiry?: number;
   opId?: string;
   recipient?: string;
-  status?: "pending" | "submitted" | "confirmed" | "failed";
+  status?: "pending" | "submitted" | "confirmed" | "failed" | "unknown";
+  /** The chain identity the write was made under, when the client has one. */
+  scheme?: "domainV1" | "legacyPreD1";
+  shardId?: string;
+  networkId?: string | null;
+  genesisHash?: string | null;
+  /** Why a definite refusal failed, or what an unknown outcome is waiting on. */
+  failure?: string;
+  lastCheckedAt?: number;
 }
 
 function open(): Promise<IDBDatabase> {
@@ -40,6 +48,8 @@ function open(): Promise<IDBDatabase> {
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
+    request.onblocked = () =>
+      reject(new Error("the local database is blocked by another tab"));
   });
 }
 
@@ -50,11 +60,31 @@ async function transaction<T>(
 ): Promise<T> {
   const db = await open();
   return new Promise((resolve, reject) => {
+    let value!: T;
+    let failure: DOMException | null = null;
     const tx = db.transaction(store, mode);
+    // Resolve only when the transaction commits, not when the request succeeds: a write
+    // that never commits must reject, or a receipt could be lost.
+    tx.oncomplete = () => {
+      db.close();
+      resolve(value);
+    };
+    const abort = () => {
+      db.close();
+      reject(failure ?? tx.error ?? new Error("the local database transaction aborted"));
+    };
+    tx.onerror = () => {
+      failure = tx.error;
+      abort();
+    };
+    tx.onabort = abort;
     const request = run(tx.objectStore(store));
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-    tx.oncomplete = () => db.close();
+    request.onsuccess = () => {
+      value = request.result as T;
+    };
+    request.onerror = () => {
+      failure = request.error;
+    };
   });
 }
 
@@ -77,4 +107,63 @@ export function addJournal(entry: JournalEntry): Promise<unknown> {
 
 export function listJournal(): Promise<JournalEntry[]> {
   return transaction("journal", "readonly", (store) => store.getAll());
+}
+
+/**
+ * Merge `patch` into one journal entry in a single transaction. Resolves only after the
+ * commit, so a caller can trust that the receipt change is durable.
+ */
+export async function updateJournal(
+  id: string,
+  patch: Partial<JournalEntry>,
+): Promise<JournalEntry> {
+  const db = await open();
+  return new Promise((resolve, reject) => {
+    let updated: JournalEntry | undefined;
+    let failure: DOMException | null = null;
+    const tx = db.transaction("journal", "readwrite");
+    const store = tx.objectStore("journal");
+    const get = store.get(id);
+    get.onsuccess = () => {
+      const existing = get.result as JournalEntry | undefined;
+      if (!existing) {
+        failure = new DOMException(`journal entry ${id} no longer exists`);
+        tx.abort();
+        return;
+      }
+      updated = { ...existing, ...patch, id };
+      store.put(updated);
+    };
+    get.onerror = () => {
+      failure = get.error ?? null;
+    };
+    tx.oncomplete = () => {
+      db.close();
+      resolve(updated!);
+    };
+    const abort = () => {
+      db.close();
+      reject(failure ?? tx.error ?? new Error("the journal update aborted"));
+    };
+    tx.onerror = () => {
+      failure = tx.error;
+      abort();
+    };
+    tx.onabort = abort;
+  });
+}
+
+/**
+ * Delete the local database. Used by tests; never called by the app.
+ *
+ * A blocked delete stays pending until the open connection closes, and then resolves. Do
+ * not resolve on `onblocked`: that would leave a stale database behind and leak state into
+ * the next test.
+ */
+export function resetDb(): Promise<void> {
+  return new Promise((resolve) => {
+    const request = indexedDB.deleteDatabase(DB_NAME);
+    request.onsuccess = () => resolve();
+    request.onerror = () => resolve();
+  });
 }

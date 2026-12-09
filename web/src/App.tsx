@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Route, Routes } from "react-router-dom";
 import Layout from "./components/Layout";
 import Accounts from "./routes/Accounts";
@@ -16,12 +17,34 @@ import Settings from "./routes/Settings";
 import Vault from "./routes/Vault";
 import Disabled from "./routes/Disabled";
 import { useWallet } from "./lib/store";
+import { reconcileJournal } from "./lib/journal";
 
 export default function App() {
   const boot = useWallet((state) => state.boot);
+  const status = useWallet((state) => state.status);
+  const client = useWallet((state) => state.client);
+  const queryClient = useQueryClient();
   useEffect(() => {
     void boot();
   }, [boot]);
+
+  // Resume saved writes on unlock: a send whose response was lost is checked against the
+  // chain, never resent. Errors are swallowed; the journal stays as it was.
+  useEffect(() => {
+    if (status !== "unlocked" || !client) return;
+    let cancelled = false;
+    void reconcileJournal(client)
+      .then(() => {
+        if (cancelled) return;
+        void queryClient.invalidateQueries({ queryKey: ["journal"] });
+        void queryClient.invalidateQueries({ queryKey: ["history-transfers"] });
+        void queryClient.invalidateQueries({ queryKey: ["v4-balances"] });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [status, client, queryClient]);
 
   return (
     <Routes>

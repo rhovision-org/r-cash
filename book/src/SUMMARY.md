@@ -46,6 +46,7 @@
 - [Security model](trust/security-model.md)
 - [How the protocol is verified](trust/verification.md)
 - [Testing and the acceptance campaign](trust/testing.md)
+- [Client write safety and test discipline](trust/client-hardening.md)
 - [The normative specification](trust/normative-spec.md)
 - [Repository and implementation map](trust/repository-map.md)
 

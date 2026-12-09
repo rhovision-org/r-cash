@@ -399,6 +399,8 @@ fn refusal_code(error: &ChainError) -> Option<(&'static str, Option<u64>)> {
         ChainError::AdmissionRefused { .. } => Some(("admission", None)),
         ChainError::Duplicate { .. } => Some(("duplicate", None)),
         ChainError::TermTooLarge { .. } => Some(("term-too-large", None)),
+        ChainError::MergeRejected { .. } => Some(("merge-rejected", None)),
+        ChainError::DeployNotIncluded { .. } => Some(("not-included", None)),
         _ => None,
     }
 }
@@ -538,6 +540,16 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 Some(op) => client.deploy_term_cached(&term, op, op_cache).await?,
                 None => client.deploy_term(&term).await?,
             };
+            let inclusion = outcome.inclusion.as_ref().map(|inclusion| {
+                serde_json::json!({
+                    "blockHash": inclusion.block_hash,
+                    "blockNumber": inclusion.block_number,
+                    "shardId": inclusion.shard_id,
+                    "genesisHash": inclusion.genesis_hash.map(|genesis| genesis.to_hex()),
+                    "errored": inclusion.errored,
+                    "systemDeployError": inclusion.system_deploy_error,
+                })
+            });
             if cli.json {
                 println!(
                     "{}",
@@ -546,6 +558,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         "status": outcome.status.status_text(),
                         "blockHash": outcome.block_hash(),
                         "finalized": outcome.finalized,
+                        "verified": outcome.is_success(),
+                        "inclusion": inclusion,
                         "error": outcome.status.deploy_error(),
                         "result": outcome.status.deploy_result(),
                     })
@@ -559,15 +573,21 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 if let Some(hash) = outcome.block_hash() {
                     println!("block {hash} final={}", outcome.finalized);
                 }
+                if outcome.is_success() {
+                    println!(
+                        "block {} verified",
+                        outcome.block_hash().unwrap_or("unknown")
+                    );
+                }
                 if let Some(error) = outcome.status.deploy_error() {
                     println!("error: {error}");
                 }
             }
-            if !outcome.is_success() {
-                return Ok(ExitCode::from(1));
-            }
             if !outcome.finalized {
                 return Ok(ExitCode::from(3));
+            }
+            if !outcome.is_success() {
+                return Ok(ExitCode::from(1));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -594,6 +614,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 "status": status.status_text(),
                 "blockHash": status.block().map(|b| b.block_hash.clone()),
                 "error": status.deploy_error(),
+                // A raw status is the node's provisional claim, not verified success.
+                "provisional": true,
             });
             print_json_or(&cli.json, &value);
             Ok(ExitCode::SUCCESS)
@@ -601,17 +623,23 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Wait { ref id } => {
             let node = node_client(&cli)?;
             let status = node.wait_processed(id, Default::default()).await?;
+            let verified = node
+                .verify_inclusion(id, &status, None, Default::default())
+                .await;
             let value = serde_json::json!({
                 "deployId": id,
                 "status": status.status_text(),
                 "blockHash": status.block().map(|b| b.block_hash.clone()),
                 "error": status.deploy_error(),
+                "provisional": verified.is_err(),
+                "verified": verified.is_ok(),
+                "inclusionError": verified.as_ref().err().map(|error| error.to_string()),
             });
             print_json_or(&cli.json, &value);
-            Ok(if status.is_success() {
+            Ok(if verified.is_ok() {
                 ExitCode::SUCCESS
             } else {
-                ExitCode::from(1)
+                ExitCode::from(3)
             })
         }
         Command::Faucet { address } => {

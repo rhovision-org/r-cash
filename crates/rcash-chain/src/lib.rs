@@ -41,3 +41,25 @@ pub fn sign_payload_hex(key: &KeyPair, payload: &[u8]) -> Result<String, ChainEr
 
 /// The pinned node crate revision.
 pub const NODE_COMMIT: &str = "841cb842876369deaa63e3b3e26c20d60e6c74c6";
+
+#[cfg(test)]
+mod pin_tests {
+    use super::*;
+
+    #[test]
+    fn the_node_commit_matches_the_workspace_pin() {
+        let workspace = include_str!("../../../Cargo.toml");
+        let mut pins = 0;
+        for line in workspace
+            .lines()
+            .filter(|line| line.contains("rholo") && line.contains("rev ="))
+        {
+            pins += 1;
+            assert!(
+                line.contains(NODE_COMMIT),
+                "the rholo pin drifted from NODE_COMMIT: {line}"
+            );
+        }
+        assert!(pins >= 2, "both rchain crates must be pinned");
+    }
+}

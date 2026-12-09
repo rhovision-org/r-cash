@@ -100,6 +100,25 @@ fn processed_body() -> String {
     .to_string()
 }
 
+/// The block that carries a deploy. `sig` must be the real deploy id: success now requires
+/// positive membership in the block, not just `ProcessedWithSuccess`.
+fn block_body(sig: &str) -> String {
+    serde_json::json!({
+        "blockInfo": {
+            "blockHash": "beef",
+            "blockNumber": 1,
+            "shardId": "/root",
+            "rejectedDeploys": []
+        },
+        "deploys": [{"sig": sig, "errored": false, "systemDeployError": ""}]
+    })
+    .to_string()
+}
+
+fn deploy_id_from(url: &str) -> String {
+    url.rsplit('/').next().unwrap_or("").to_string()
+}
+
 fn client(
     handler: impl Fn(&HttpRequest) -> Result<HttpResponse, ChainError> + Send + Sync + 'static,
 ) -> (Client, Log) {
@@ -136,6 +155,8 @@ fn post_urls(log: &Log) -> Vec<String> {
 async fn a_deploy_is_signed_at_the_planned_anchor_and_price() {
     let bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
     let captured = bodies.clone();
+    let seen = Arc::new(Mutex::new(String::new()));
+    let sig = seen.clone();
     let (client, log) = client(move |request| {
         if request.url == "http://seed:40403/api/v1/nodes" {
             Ok(response(200, hostlist_body()))
@@ -152,7 +173,10 @@ async fn a_deploy_is_signed_at_the_planned_anchor_and_price() {
                 .push(serde_json::from_str(request.body.as_deref().unwrap()).unwrap());
             Ok(response(200, "Deployed"))
         } else if request.url.contains("/deploy-status/") {
+            *sig.lock().unwrap() = deploy_id_from(&request.url);
             Ok(response(200, processed_body()))
+        } else if request.url.contains("/api/v1/block/") {
+            Ok(response(200, block_body(&sig.lock().unwrap())))
         } else if request.url.contains("/api/is-finalized/") {
             Ok(response(200, "true"))
         } else {
@@ -171,6 +195,8 @@ async fn a_deploy_is_signed_at_the_planned_anchor_and_price() {
 
 #[tokio::test]
 async fn distinct_deploys_rotate_across_nodes() {
+    let seen = Arc::new(Mutex::new(String::new()));
+    let sig = seen.clone();
     let (client, log) = client(move |request| {
         if request.url == "http://seed:40403/api/v1/nodes" {
             Ok(response(200, hostlist_body()))
@@ -183,7 +209,10 @@ async fn distinct_deploys_rotate_across_nodes() {
         } else if request.url.ends_with("/api/v1/deploy") {
             Ok(response(200, "Deployed"))
         } else if request.url.contains("/deploy-status/") {
+            *sig.lock().unwrap() = deploy_id_from(&request.url);
             Ok(response(200, processed_body()))
+        } else if request.url.contains("/api/v1/block/") {
+            Ok(response(200, block_body(&sig.lock().unwrap())))
         } else if request.url.contains("/api/is-finalized/") {
             Ok(response(200, "true"))
         } else {
@@ -204,6 +233,8 @@ async fn distinct_deploys_rotate_across_nodes() {
 
 #[tokio::test]
 async fn a_batch_deploys_across_nodes() {
+    let seen = Arc::new(Mutex::new(String::new()));
+    let sig = seen.clone();
     let (client, log) = client(move |request| {
         if request.url == "http://seed:40403/api/v1/nodes" {
             Ok(response(200, hostlist_body()))
@@ -216,7 +247,10 @@ async fn a_batch_deploys_across_nodes() {
         } else if request.url.ends_with("/api/v1/deploy") {
             Ok(response(200, "Deployed"))
         } else if request.url.contains("/deploy-status/") {
+            *sig.lock().unwrap() = deploy_id_from(&request.url);
             Ok(response(200, processed_body()))
+        } else if request.url.contains("/api/v1/block/") {
+            Ok(response(200, block_body(&sig.lock().unwrap())))
         } else if request.url.contains("/api/is-finalized/") {
             Ok(response(200, "true"))
         } else {
@@ -239,6 +273,8 @@ async fn a_batch_deploys_across_nodes() {
 async fn a_cached_retry_stays_on_its_pinned_node() {
     let posts = Arc::new(AtomicUsize::new(0));
     let counter = posts.clone();
+    let seen = Arc::new(Mutex::new(String::new()));
+    let sig = seen.clone();
     let (client, log) = client(move |request| {
         if request.url == "http://seed:40403/api/v1/nodes" {
             Ok(response(200, hostlist_body()))
@@ -258,11 +294,14 @@ async fn a_cached_retry_stays_on_its_pinned_node() {
                 Ok(response(200, "Deployed"))
             }
         } else if request.url.contains("/deploy-status/") {
+            *sig.lock().unwrap() = deploy_id_from(&request.url);
             if counter.load(Ordering::SeqCst) >= 2 {
                 Ok(response(200, processed_body()))
             } else {
                 Ok(response(200, r#"{"NotProcessed":{"status":"pooled"}}"#))
             }
+        } else if request.url.contains("/api/v1/block/") {
+            Ok(response(200, block_body(&sig.lock().unwrap())))
         } else if request.url.contains("/api/is-finalized/") {
             Ok(response(200, "true"))
         } else {
@@ -291,16 +330,21 @@ async fn a_cached_retry_stays_on_its_pinned_node() {
 async fn a_legacy_cache_entry_goes_to_the_seed() {
     let posts = Arc::new(AtomicUsize::new(0));
     let counter = posts.clone();
+    let seen = Arc::new(Mutex::new(String::new()));
+    let sig = seen.clone();
     let (client, log) = client(move |request| {
         if request.url == "http://seed:40403/api/v1/deploy" {
             counter.fetch_add(1, Ordering::SeqCst);
             Ok(response(200, "Deployed"))
         } else if request.url.contains("/deploy-status/") {
+            *sig.lock().unwrap() = deploy_id_from(&request.url);
             if counter.load(Ordering::SeqCst) >= 1 {
                 Ok(response(200, processed_body()))
             } else {
                 Ok(response(200, r#"{"NotProcessed":{"status":"pooled"}}"#))
             }
+        } else if request.url.contains("/api/v1/block/") {
+            Ok(response(200, block_body(&sig.lock().unwrap())))
         } else if request.url.contains("/api/is-finalized/") {
             Ok(response(200, "true"))
         } else if request.url.ends_with("/api/v1/nodes") {

@@ -111,6 +111,28 @@ pub enum ChainError {
         cached: String,
         current: String,
     },
+    /// A merge rejected the deploy: it is listed in the carrying block's `rejectedDeploys`.
+    /// The effect did not happen and the same signed bytes can never be included.
+    #[error("deploy {deploy_id} is listed in {block_hash} rejectedDeploys")]
+    MergeRejected {
+        deploy_id: String,
+        block_hash: String,
+    },
+    /// The block a status named does not list the deploy at all.
+    #[error("deploy {deploy_id} is not in the deploy list of {block_hash}")]
+    DeployNotIncluded {
+        deploy_id: String,
+        block_hash: String,
+    },
+    /// A block response describes a different block (or shard) than the request named.
+    #[error("the block response for {requested} describes {actual}")]
+    BlockMismatch { requested: String, actual: String },
+    /// The block a deploy landed in belongs to a different shard than the trusted identity.
+    #[error("the inclusion block is on shard {actual}, but the trusted identity names {expected}")]
+    BlockShardMismatch { expected: String, actual: String },
+    /// A contactless signer was asked to anchor a deploy at block 0, which is never proposed.
+    #[error("deploy anchor {anchor} is invalid; validAfterBlockNumber must be at least 1 (0 is never proposed)")]
+    InvalidAnchor { anchor: i64 },
 }
 
 impl From<serde_json::Error> for ChainError {

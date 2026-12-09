@@ -372,6 +372,59 @@ mod tests {
         assert!(!key.verify_signed_deploy(&tampered));
     }
 
+    #[test]
+    fn signing_under_another_genesis_changes_the_signature() {
+        let key = KeyPair::from_secret_hex(&"01".repeat(32)).unwrap();
+        let data = DeployOptions::new("Nil")
+            .timestamp(0)
+            .phlo(1, 1)
+            .shard_id("/root")
+            .build()
+            .unwrap();
+        let a = key.sign_deploy(data.clone(), &test_domain()).unwrap();
+        let other = DeployDomain::Chain {
+            genesis_hash: GenesisHash::from_bytes([0xcd; 32]),
+        };
+        let b = key.sign_deploy(data, &other).unwrap();
+        assert_ne!(a.signature_hex, b.signature_hex);
+        assert_ne!(a.deploy_id, b.deploy_id);
+        assert!(key.verify_signed_deploy(&a));
+        // The other-genesis signature does not verify under the first domain.
+        let mut as_a = b;
+        as_a.domain = Some(test_domain());
+        assert!(!key.verify_signed_deploy(&as_a));
+    }
+
+    #[test]
+    fn flipping_one_genesis_bit_changes_the_deploy_id() {
+        let key = KeyPair::from_secret_hex(&"01".repeat(32)).unwrap();
+        let data = DeployOptions::new("Nil")
+            .timestamp(0)
+            .phlo(1, 1)
+            .shard_id("/root")
+            .build()
+            .unwrap();
+        let mut genesis = [0xab; 32];
+        let a = key
+            .sign_deploy(
+                data.clone(),
+                &DeployDomain::Chain {
+                    genesis_hash: GenesisHash::from_bytes(genesis),
+                },
+            )
+            .unwrap();
+        genesis[31] ^= 0x01;
+        let b = key
+            .sign_deploy(
+                data,
+                &DeployDomain::Chain {
+                    genesis_hash: GenesisHash::from_bytes(genesis),
+                },
+            )
+            .unwrap();
+        assert_ne!(a.deploy_id, b.deploy_id);
+    }
+
     /// The canonical vector produced by rholo `SignedDeployData::sign` at `5a96fe48a`.
     /// Shared with the Rust node and the independent TypeScript signer.
     #[test]
@@ -484,5 +537,64 @@ mod tests {
         assert_eq!(key.public_bytes().len(), 65);
         assert_eq!(key.public_bytes()[0], 0x04);
         assert!(key.rev_address().unwrap().starts_with("1111"));
+    }
+
+    /// A deterministic generator, so the property-style loops need no extra dependency
+    /// (the language gate forbids the native crates some property crates pull in).
+    fn next(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    #[test]
+    fn preimage_framing_is_exact_for_generated_deploys() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for case in 0..64 {
+            let term = format!("Nil{case}{}", next(&mut state) % 1_000_000);
+            let timestamp = next(&mut state) as i64;
+            let mut genesis = [0u8; 32];
+            for byte in &mut genesis {
+                *byte = next(&mut state) as u8;
+            }
+            let data = DeployOptions::new(&term)
+                .timestamp(timestamp)
+                .phlo(1, 1)
+                .shard_id("/root")
+                .build()
+                .unwrap();
+            let proto = <DeployData as RhoSerialize<DeployData>>::encode(&data);
+            let domain = DeployDomain::Chain {
+                genesis_hash: GenesisHash::from_bytes(genesis),
+            };
+            let preimage = deploy_signature_preimage(&domain, &data);
+            let kind = 2 + DEPLOY_SIGNATURE_TAG_LEN;
+            assert_eq!(
+                &preimage[..2],
+                &(DEPLOY_SIGNATURE_TAG_LEN as u16).to_be_bytes()
+            );
+            assert_eq!(&preimage[2..kind], DEPLOY_SIGNATURE_TAG);
+            assert_eq!(preimage[kind], DeployDomain::KIND_CHAIN);
+            assert_eq!(&preimage[kind + 1..kind + 33], &genesis);
+            assert_eq!(&preimage[kind + 33..], proto.as_slice());
+        }
+    }
+
+    #[test]
+    fn identity_round_trips_generated_32_byte_hashes() {
+        let mut state = 0x0bad_c0de_dead_beefu64;
+        for _ in 0..64 {
+            let mut bytes = [0u8; 32];
+            for byte in &mut bytes {
+                *byte = next(&mut state) as u8;
+            }
+            let hash = GenesisHash::from_bytes(bytes);
+            assert_eq!(GenesisHash::parse_hex(&hash.to_hex()).unwrap(), hash);
+            assert_eq!(
+                GenesisHash::parse_hex(&format!("0x{}", hash.to_hex())).unwrap(),
+                hash
+            );
+        }
     }
 }

@@ -55,6 +55,16 @@ fn key() -> KeyPair {
     KeyPair::from_secret_hex(&required("RCASH_D1_KEY")).expect("RCASH_D1_KEY is a secret scalar")
 }
 
+/// The operator-attested binary digest, validated so a typo cannot become "evidence".
+fn node_digest() -> String {
+    let digest = required("RCASH_D1_NODE_DIGEST");
+    assert!(
+        digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()),
+        "RCASH_D1_NODE_DIGEST must be a 64-character hex SHA-256"
+    );
+    digest
+}
+
 /// Record the qualification result where the operator can paste it into the issue.
 fn record(value: &serde_json::Value) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -85,20 +95,38 @@ async fn a_correct_genesis_deploy_is_admitted_and_finalized() {
     let outcome = client.deploy_term("Nil").await.expect("deploy admitted");
     assert!(outcome.is_success(), "{:?}", outcome.status);
     assert!(outcome.finalized, "the inclusion block must be final");
-    let block = outcome.status.block().expect("inclusion block");
-    assert!(!block.block_hash.is_empty());
+    let inclusion = outcome.inclusion.as_ref().expect("a verified inclusion");
+    assert!(!inclusion.block_hash.is_empty());
+    assert_eq!(
+        inclusion.block_hash,
+        outcome.status.block().expect("status block").block_hash
+    );
+    let version = client
+        .node()
+        .seed_status()
+        .await
+        .ok()
+        .and_then(|status| {
+            status
+                .get("version")
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "unknown".to_string());
 
     record(&serde_json::json!({
         "result": "accepted",
         "sdk_commit": required("RCASH_D1_SDK_COMMIT"),
-        "node_digest": required("RCASH_D1_NODE_DIGEST"),
+        "node_digest": node_digest(),
+        "node_commit": rcash_chain::NODE_COMMIT,
+        "node_version": version,
         "network_id": identity.network_id,
         "shard_id": identity.shard_id,
-        "genesis_hash": identity.genesis_hash.to_hex(),
+        "genesis_hash": inclusion.genesis_hash.map(|genesis| genesis.to_hex()),
         "scheme": "domainV1",
         "deploy_id": outcome.deploy_id,
-        "block_hash": block.block_hash,
-        "block_number": block.block_number,
+        "block_hash": inclusion.block_hash,
+        "block_number": inclusion.block_number,
         "finalized": outcome.finalized,
     }));
 }
@@ -156,7 +184,8 @@ async fn the_same_shard_under_another_genesis_is_refused() {
     record(&serde_json::json!({
         "result": "refused",
         "sdk_commit": required("RCASH_D1_SDK_COMMIT"),
-        "node_digest": required("RCASH_D1_NODE_DIGEST"),
+        "node_digest": node_digest(),
+        "node_commit": rcash_chain::NODE_COMMIT,
         "network_id": identity.network_id,
         "shard_id": identity.shard_id,
         "expected_genesis": identity.genesis_hash.to_hex(),

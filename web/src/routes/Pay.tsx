@@ -3,7 +3,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Unlock from "../components/Unlock";
 import { useWallet } from "../lib/store";
 import { claimLink } from "../lib/claim";
-import { addJournal } from "../lib/db";
+import { addJournal, updateJournal } from "../lib/db";
+import { classifyWriteError } from "../lib/errors";
+import { withBusyRetry } from "../lib/retry";
+import { signingDomain } from "../lib/signing";
 import { claim_hash } from "../wasm";
 import type { V4Currency, V4Send } from "../lib/types";
 import { usePreferences } from "../lib/preferences";
@@ -27,6 +30,7 @@ export default function Pay() {
   const [result, setResult] = useState<Sent | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const currencies = useQuery({
@@ -69,6 +73,7 @@ export default function Pay() {
     if (!client) return;
     setBusy(true);
     setError(null);
+    setWarning(null);
     setResult(null);
     const journalId = `send-${opId}`;
     try {
@@ -90,58 +95,88 @@ export default function Pay() {
       }
       const tip = JSON.parse(await client.height()) as { height: number };
       const expiry = tip.height + blocks;
-      await addJournal({
-        id: journalId,
-        kind: "send",
-        summary: `${amount} ${asset} to ${toPub.slice(0, 12)}…`,
-        asset,
-        amount,
-        expiry,
-        opId,
-        recipient: toPub,
-        status: "pending",
-        createdAt: Date.now(),
-      });
-      const sent = JSON.parse(
-        await client.v4_send_transfer(
-          toPub,
+      const summary = `${amount} ${asset} to ${toPub.slice(0, 12)}…`;
+      const domain = signingDomain(client);
+
+      // The receipt is durable before anything can leave the wallet. If this write is
+      // refused, nothing is sent: an unrecorded send is invisible after a reload.
+      try {
+        await addJournal({
+          id: journalId,
+          kind: "send",
+          summary,
           asset,
           amount,
-          claimHash,
-          BigInt(expiry),
-          memo,
+          expiry,
           opId,
-          stipend,
-        ),
-      ) as V4Send;
+          recipient: toPub,
+          status: "pending",
+          scheme: domain.scheme,
+          shardId: domain.shardId,
+          networkId: domain.networkId,
+          genesisHash: domain.genesisHash,
+          createdAt: Date.now(),
+        });
+      } catch {
+        setError(
+          "Could not record this send on this device; nothing was sent. Free storage and try again.",
+        );
+        return;
+      }
+
+      let sent: V4Send;
+      try {
+        sent = await withBusyRetry(
+          async () =>
+            JSON.parse(
+              await client.v4_send_transfer(
+                toPub,
+                asset,
+                amount,
+                claimHash,
+                BigInt(expiry),
+                memo,
+                opId,
+                stipend,
+              ),
+            ) as V4Send,
+        );
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        const outcome = classifyWriteError(message);
+        // Only a definite refusal is "failed". A timeout, a 503 after retries or any
+        // ambiguous reply keeps the receipt as unknown; the opId prevents a double spend.
+        await updateJournal(journalId, {
+          status: outcome === "rejected" ? "failed" : "unknown",
+          failure: message,
+          lastCheckedAt: Date.now(),
+        }).catch(() => undefined);
+        if (outcome === "busy") {
+          setError("The node is too busy; no funds moved. Try again.");
+        } else if (outcome === "unknown") {
+          setError(
+            "The outcome is unknown. Do not resend; check History before trying again.",
+          );
+        } else {
+          setError(message);
+        }
+        return;
+      }
+
       setResult({ ...sent, secret });
-      await addJournal({
-        id: journalId,
-        kind: "send",
-        summary: `${amount} ${asset} to ${toPub.slice(0, 12)}…`,
+      await updateJournal(journalId, {
         transfer: sent.transfer,
-        asset,
-        amount,
-        expiry,
-        opId,
-        recipient: toPub,
         status: "confirmed",
-        createdAt: Date.now(),
-      });
+        lastCheckedAt: Date.now(),
+      }).catch(() =>
+        setWarning(
+          "Sent on chain, but the local journal could not be updated; History will reconcile.",
+        ),
+      );
       await queryClient.invalidateQueries({ queryKey: ["v4-balances"] });
       await queryClient.invalidateQueries({ queryKey: ["journal"] });
     } catch (cause) {
-      await addJournal({
-        id: journalId,
-        kind: "send",
-        summary: `${amount} ${asset} to ${toPub.slice(0, 12)}…`,
-        asset,
-        amount,
-        opId,
-        recipient: toPub,
-        status: "failed",
-        createdAt: Date.now(),
-      }).catch(() => undefined);
+      // Validation failed before a receipt existed, so nothing was sent.
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
@@ -227,6 +262,7 @@ export default function Pay() {
       )}
 
       {error && <p className="error">{error}</p>}
+      {warning && <p className="muted">{warning}</p>}
 
       <button className="primary" onClick={send} disabled={busy || !secret || !toPub}>
         {busy ? "Sending…" : "Send"}

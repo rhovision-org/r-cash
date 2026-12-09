@@ -37,9 +37,10 @@ The offline layer includes:
 - the Python model in `tests/model/`, an independent executable model of the transitions and
   the mesh;
 - the market-term vectors in `tests/terms/` and `tests/vectors/`;
-- the Rust workspace tests, including the deploy encoding and signature parity;
+- the Rust workspace tests, including the deploy encoding, signature parity, verified
+  inclusion and the write-ahead cache;
 - the WASM host tests and the Node smoke test;
-- the web unit tests.
+- the web unit tests, including the journal, reconciliation and busy-retry behaviour.
 
 The Python model is an **independent test model**, not the authority. Lean and the flow spec
 win on disagreement; the model is useful because it can be executed and falsified quickly.
@@ -130,8 +131,10 @@ A requirement can have more than one check. A requirement with no check is a spe
 - WASM check and host tests;
 - web typecheck, unit tests and build.
 
-The browser journey is a manual workflow because it needs a running devnet. The behavioural
-suites are not in CI; they need Docker and a node image.
+The client write-safety regressions run in the Rust and web jobs: verified inclusion, the
+write-ahead cache, the fail-closed journal, reconciliation and busy retry. The browser
+journey is a manual workflow because it needs a running devnet. The behavioural suites are
+not in CI; they need Docker and a node image.
 
 ## How to read a result
 
@@ -161,6 +164,9 @@ npm --prefix web test
 
 The formal checks need Python 3.12 with `pyyaml` and `hypothesis`, and Lean 4 for
 `make lean-check`. TLC is optional.
+
+The write path has its own rules and regression tests: [Client write safety and test
+discipline](client-hardening.md).
 
 > **Where to go deeper.** The flow method is in
 > [`docs/spec/flows/README.md`](https://github.com/rhovision-org/r-cash/blob/main/docs/spec/flows/README.md);
