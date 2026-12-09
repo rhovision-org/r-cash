@@ -98,8 +98,12 @@ handle, the address and non-secret configuration. The local activity journal liv
 IndexedDB and is labelled as this device's activity; it is not a chain index. Pending entries
 are reconciled on boot.
 
-The journal records the transfer URI, asset, amount, expiry, opId, recipient and status. It
-never stores a claim secret or a private key.
+The journal records the transfer URI, asset, amount, expiry, opId, recipient, status and the
+signing identity (scheme, shard, network and genesis when pinned). A receipt is written
+before the wallet is called; if IndexedDB refuses it, nothing is sent. Pending and unknown
+entries are reconciled on unlock, and only a definite on-chain answer clears them. It never
+stores a claim secret or a private key. See [Client write safety and test
+discipline](../trust/client-hardening.md).
 
 ## What the web client does not do
 

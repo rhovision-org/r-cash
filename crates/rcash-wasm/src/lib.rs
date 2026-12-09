@@ -99,7 +99,9 @@ pub struct Rcash {
     hostlist: bool,
     shard_id: String,
     network_id: Option<String>,
-    genesis_hash: Option<String>,
+    /// A typed genesis pin. A malformed pin cannot be stored, so it can never silently
+    /// downgrade to D-1 discovery.
+    genesis_hash: Option<GenesisHash>,
     legacy_signing: bool,
     phlo_limit: i64,
     phlo_price: i64,
@@ -778,21 +780,21 @@ impl Rcash {
         client: &mut Client,
         legacy: bool,
         network_id: Option<&str>,
-        genesis_hash: Option<&str>,
+        genesis_hash: Option<GenesisHash>,
         shard_id: &str,
     ) {
         if legacy {
             client.set_legacy_signing();
             return;
         }
-        if let Some(genesis) = genesis_hash {
-            if let Ok(hash) = GenesisHash::parse_hex(genesis) {
-                if let Ok(identity) =
-                    ChainIdentity::new(network_id.map(str::to_string), shard_id.to_string(), hash)
-                {
-                    client.set_network_identity(identity);
-                }
-            }
+        if let Some(hash) = genesis_hash {
+            // A genesis pin is verified by `set_genesis` / `set_network_identity` before it
+            // is stored, and the shard is validated non-empty, so this cannot fall back to
+            // discovery on invalid input.
+            let identity =
+                ChainIdentity::new(network_id.map(str::to_string), shard_id.to_string(), hash)
+                    .expect("invariant: the shard id is validated non-empty");
+            client.set_network_identity(identity);
         }
     }
 
@@ -804,7 +806,7 @@ impl Rcash {
             &mut client,
             self.legacy_signing,
             self.network_id.as_deref(),
-            self.genesis_hash.as_deref(),
+            self.genesis_hash,
             &self.shard_id,
         );
         if let Some(manifest) = &self.manifest {
@@ -825,7 +827,7 @@ impl Rcash {
             &mut client,
             self.legacy_signing,
             self.network_id.as_deref(),
-            self.genesis_hash.as_deref(),
+            self.genesis_hash,
             &self.shard_id,
         );
         if let Some(manifest) = &self.manifest {
@@ -844,7 +846,25 @@ impl Rcash {
     ///
     /// An unlocked client is updated in place so a live session switches shards without
     /// a re-unlock, and the pool drops any hostlist snapshot filtered for the old shard.
-    pub fn set_network(&mut self, shard_id: String, phlo_limit: i64, phlo_price: i64) {
+    pub fn set_network(
+        &mut self,
+        shard_id: String,
+        phlo_limit: i64,
+        phlo_price: i64,
+    ) -> Result<(), JsValue> {
+        self.configure_network(shard_id, phlo_limit, phlo_price)
+            .map_err(js_err)
+    }
+
+    fn configure_network(
+        &mut self,
+        shard_id: String,
+        phlo_limit: i64,
+        phlo_price: i64,
+    ) -> Result<(), String> {
+        if shard_id.is_empty() {
+            return Err("shard id is empty".into());
+        }
         if self.genesis_hash.is_some() && self.shard_id != shard_id {
             // A genesis pin belongs to one shard; switching drops it and returns to
             // D-1 discovery. Network pins are re-applied with set_network_identity.
@@ -856,18 +876,13 @@ impl Rcash {
         self.phlo_price = phlo_price;
         let legacy = self.legacy_signing;
         let network = self.network_id.clone();
-        let genesis = self.genesis_hash.clone();
+        let genesis = self.genesis_hash;
         let shard = self.shard_id.clone();
         if let Some(client) = &mut self.client {
             client.set_network(shard.clone(), phlo_limit, phlo_price);
-            Self::apply_signing_to(
-                client,
-                legacy,
-                network.as_deref(),
-                genesis.as_deref(),
-                &shard,
-            );
+            Self::apply_signing_to(client, legacy, network.as_deref(), genesis, &shard);
         }
+        Ok(())
     }
 
     /// Set the trusted shard, network and genesis (D-1) in one call.
@@ -880,16 +895,31 @@ impl Rcash {
         phlo_limit: i64,
         phlo_price: i64,
     ) -> Result<(), JsValue> {
-        let hash = GenesisHash::parse_hex(&genesis_hash).map_err(js_err)?;
+        self.pin_network_identity(shard_id, network_id, &genesis_hash, phlo_limit, phlo_price)
+            .map_err(js_err)
+    }
+
+    /// Validate and apply a trusted shard/network/genesis pin. Returns a plain error so it
+    /// is testable on the host, where `JsValue` cannot be constructed.
+    fn pin_network_identity(
+        &mut self,
+        shard_id: String,
+        network_id: String,
+        genesis_hash: &str,
+        phlo_limit: i64,
+        phlo_price: i64,
+    ) -> Result<(), String> {
+        let hash = GenesisHash::parse_hex(genesis_hash).map_err(|error| error.to_string())?;
         let identity = ChainIdentity::new(
             Some(network_id).filter(|id| !id.is_empty()),
             shard_id.clone(),
             hash,
         )
-        .map_err(js_err)?;
+        .map_err(|error| error.to_string())?;
+        // Everything is validated before any state is mutated.
         self.shard_id = shard_id;
         self.network_id = identity.network_id.clone();
-        self.genesis_hash = Some(hash.to_hex());
+        self.genesis_hash = Some(hash);
         self.legacy_signing = false;
         self.phlo_limit = phlo_limit;
         self.phlo_price = phlo_price;
@@ -900,18 +930,24 @@ impl Rcash {
         Ok(())
     }
 
-    /// Pin only the genesis for the current shard (D-1).
-    #[wasm_bindgen(js_name = setGenesis)]
-    pub fn set_genesis(&mut self, genesis_hash: String) -> Result<(), JsValue> {
-        let hash = GenesisHash::parse_hex(&genesis_hash).map_err(js_err)?;
-        self.genesis_hash = Some(hash.to_hex());
+    /// Validate and apply a genesis pin. A malformed pin is refused before any state
+    /// changes, so it can never silently downgrade to D-1 discovery.
+    fn pin_genesis(&mut self, genesis_hash: &str) -> Result<(), String> {
+        let hash = GenesisHash::parse_hex(genesis_hash).map_err(|error| error.to_string())?;
+        self.genesis_hash = Some(hash);
         self.legacy_signing = false;
         if let Some(client) = &mut self.client {
             client
                 .set_expected_genesis(&hash.to_hex())
-                .map_err(js_err)?;
+                .map_err(|error| error.to_string())?;
         }
         Ok(())
+    }
+
+    /// Pin only the genesis for the current shard (D-1).
+    #[wasm_bindgen(js_name = setGenesis)]
+    pub fn set_genesis(&mut self, genesis_hash: String) -> Result<(), JsValue> {
+        self.pin_genesis(&genesis_hash).map_err(js_err)
     }
 
     /// Explicitly use the pre-D-1 preimage. Only for a pre-D-1 endpoint.
@@ -919,19 +955,13 @@ impl Rcash {
     pub fn set_legacy_signing(&mut self, enabled: bool) {
         self.legacy_signing = enabled;
         let network = self.network_id.clone();
-        let genesis = self.genesis_hash.clone();
+        let genesis = self.genesis_hash;
         let shard = self.shard_id.clone();
         if let Some(client) = &mut self.client {
             if enabled {
                 client.set_legacy_signing();
             } else if genesis.is_some() {
-                Self::apply_signing_to(
-                    client,
-                    false,
-                    network.as_deref(),
-                    genesis.as_deref(),
-                    &shard,
-                );
+                Self::apply_signing_to(client, false, network.as_deref(), genesis, &shard);
             } else {
                 client.set_signing_policy(SigningPolicy::DomainV1 { expected: None });
             }
@@ -945,7 +975,7 @@ impl Rcash {
             "scheme": if self.legacy_signing { "legacyPreD1" } else { "domainV1" },
             "shardId": self.shard_id,
             "networkId": self.network_id,
-            "genesisHash": self.genesis_hash,
+            "genesisHash": self.genesis_hash.map(|hash| hash.to_hex()),
         })
         .to_string()
     }
@@ -1420,6 +1450,47 @@ mod tests {
         );
         wallet.set_hostlist(true);
         assert_eq!(wallet.build_node().discovery_mode(), DiscoveryMode::Enabled);
+    }
+
+    fn domain(wallet: &Rcash) -> serde_json::Value {
+        serde_json::from_str(&wallet.signing_domain()).unwrap()
+    }
+
+    #[test]
+    fn set_genesis_refuses_malformed_input_and_keeps_no_pin() {
+        let mut wallet = Rcash::new("http://seed:40403", MANIFEST).unwrap();
+        assert!(wallet.pin_genesis("not-hex").is_err());
+        assert!(domain(&wallet)["genesisHash"].is_null());
+    }
+
+    #[test]
+    fn set_network_identity_refuses_a_malformed_genesis() {
+        let mut wallet = Rcash::new("http://seed:40403", MANIFEST).unwrap();
+        let error = wallet.pin_network_identity("/root".into(), "testnet".into(), "zz", 1, 1);
+        assert!(error.is_err());
+        assert!(domain(&wallet)["genesisHash"].is_null());
+    }
+
+    #[test]
+    fn set_network_refuses_an_empty_shard_and_keeps_the_previous_pin() {
+        let mut wallet = Rcash::new("http://seed:40403", MANIFEST).unwrap();
+        wallet.pin_genesis(&"ab".repeat(32)).unwrap();
+        assert!(wallet.configure_network(String::new(), 1, 1).is_err());
+        assert_eq!(wallet.shard_id, "/root");
+        let expected = "ab".repeat(32);
+        assert_eq!(
+            domain(&wallet)["genesisHash"].as_str(),
+            Some(expected.as_str())
+        );
+    }
+
+    #[test]
+    fn a_pin_is_dropped_when_the_shard_changes() {
+        let mut wallet = Rcash::new("http://seed:40403", MANIFEST).unwrap();
+        wallet.pin_genesis(&"ab".repeat(32)).unwrap();
+        wallet.configure_network("/testnet".into(), 1, 1).unwrap();
+        assert_eq!(wallet.shard_id, "/testnet");
+        assert!(domain(&wallet)["genesisHash"].is_null());
     }
 
     #[test]

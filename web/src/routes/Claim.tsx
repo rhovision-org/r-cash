@@ -4,7 +4,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Unlock from "../components/Unlock";
 import { useWallet } from "../lib/store";
 import { formatUnits } from "../lib/format";
-import { addJournal } from "../lib/db";
+import { addJournal, listJournal, updateJournal } from "../lib/db";
+import { classifyWriteError } from "../lib/errors";
+import { withBusyRetry } from "../lib/retry";
+import { signingDomain } from "../lib/signing";
 import type { V4Transfer } from "../lib/types";
 
 export default function Claim() {
@@ -62,24 +65,71 @@ export default function Claim() {
     if (!client) return;
     setBusy(true);
     setError(null);
+    const journalId = `claim-${uri}`;
     try {
-      const reply = JSON.parse(
-        await client.v4_claim_transfer(uri, secret),
-      ) as { baseUnits: number };
+      // A failed read is not a reason to skip the receipt; `addJournal` below still fails
+      // closed. Do not let the read itself abort the claim.
+      const existing = await listJournal()
+        .then((entries) => entries.find((entry) => entry.id === journalId))
+        .catch(() => undefined);
+      if (existing?.status === "confirmed") {
+        setError("This claim is already recorded as confirmed.");
+        return;
+      }
+      const domain = signingDomain(client);
+      try {
+        await addJournal({
+          id: journalId,
+          kind: "claim",
+          summary: `claiming a transfer into the account`,
+          transfer: uri,
+          status: "pending",
+          scheme: domain.scheme,
+          shardId: domain.shardId,
+          networkId: domain.networkId,
+          genesisHash: domain.genesisHash,
+          createdAt: Date.now(),
+        });
+      } catch {
+        setError("Could not record this claim on this device; nothing was sent.");
+        return;
+      }
+
+      let reply: { baseUnits: number };
+      try {
+        reply = await withBusyRetry(
+          async () =>
+            JSON.parse(await client.v4_claim_transfer(uri, secret)) as {
+              baseUnits: number;
+            },
+        );
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        const outcome = classifyWriteError(message);
+        await updateJournal(journalId, {
+          status: outcome === "rejected" ? "failed" : "unknown",
+          failure: message,
+          lastCheckedAt: Date.now(),
+        }).catch(() => undefined);
+        if (outcome === "busy") {
+          setError("The node is too busy; the claim may not have landed. Check History.");
+        } else if (outcome === "unknown") {
+          setError("The outcome is unknown. Check the transfer status before retrying.");
+        } else {
+          setError(message);
+        }
+        return;
+      }
+
       setCredited(reply.baseUnits);
-      await addJournal({
-        id: `claim-${uri}`,
-        kind: "claim",
+      await updateJournal(journalId, {
         summary: `claimed ${formatUnits(reply.baseUnits)} into the account`,
-        transfer: uri,
         status: "confirmed",
-        createdAt: Date.now(),
-      });
+        lastCheckedAt: Date.now(),
+      }).catch(() => undefined);
       await queryClient.invalidateQueries({ queryKey: ["v4-balances"] });
       await queryClient.invalidateQueries({ queryKey: ["journal"] });
       await info.refetch();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }

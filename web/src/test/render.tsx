@@ -5,12 +5,15 @@ import { MemoryRouter } from "react-router-dom";
 import type { Rcash } from "../wasm";
 import { useWallet } from "../lib/store";
 
-export function renderWithProviders(ui: ReactElement) {
+export function renderWithProviders(
+  ui: ReactElement,
+  options: { route?: string } = {},
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[options.route ?? "/"]}>
       <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>
     </MemoryRouter>,
   );
@@ -25,5 +28,8 @@ export function setFakeClient(client: Partial<Rcash>) {
 }
 
 export function resetWallet() {
+  const client = useWallet.getState().client;
+  // Stop the owner before dropping the handle. A fake partial client has no lock().
+  if (client && typeof client.lock === "function") client.lock();
   useWallet.setState({ status: "locked", client: null, address: null });
 }

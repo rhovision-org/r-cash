@@ -2,13 +2,18 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Unlock from "../components/Unlock";
 import { useWallet } from "../lib/store";
-import { listJournal, addJournal, type JournalEntry } from "../lib/db";
+import { listJournal, addJournal, updateJournal, type JournalEntry } from "../lib/db";
+import { classifyWriteError } from "../lib/errors";
+import { reconcileJournal } from "../lib/journal";
+import { withBusyRetry } from "../lib/retry";
+import { signingDomain } from "../lib/signing";
 import type { V4Transfer } from "../lib/types";
 
 export default function History() {
   const { status, client } = useWallet();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
+  const [reconciling, setReconciling] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const journal = useQuery({
@@ -46,26 +51,76 @@ export default function History() {
   if (status !== "unlocked") return <Unlock />;
 
   const refund = async (entry: JournalEntry) => {
-    if (!entry.transfer) return;
+    if (!entry.transfer || !client) return;
+    const transfer = entry.transfer;
     setBusy(entry.id);
     setError(null);
+    const journalId = `refund-${transfer}`;
     try {
-      await client!.v4_refund_transfer(entry.transfer);
-      await addJournal({
-        ...entry,
-        id: `refund-${entry.transfer}`,
-        kind: "refund",
-        summary: `refunded ${entry.amount ?? ""} ${entry.asset ?? ""}`,
+      const domain = signingDomain(client);
+      try {
+        await addJournal({
+          ...entry,
+          id: journalId,
+          kind: "refund",
+          summary: `refunding ${entry.amount ?? ""} ${entry.asset ?? ""}`,
+          status: "pending",
+          scheme: domain.scheme,
+          shardId: domain.shardId,
+          networkId: domain.networkId,
+          genesisHash: domain.genesisHash,
+          createdAt: Date.now(),
+        });
+      } catch {
+        setError("Could not record this refund on this device; nothing was sent.");
+        return;
+      }
+
+      try {
+        await withBusyRetry(async () => client.v4_refund_transfer(transfer));
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        const outcome = classifyWriteError(message);
+        await updateJournal(journalId, {
+          status: outcome === "rejected" ? "failed" : "unknown",
+          failure: message,
+          lastCheckedAt: Date.now(),
+        }).catch(() => undefined);
+        if (outcome === "busy") {
+          setError("The node is too busy; the refund may not have landed. Check History.");
+        } else if (outcome === "unknown") {
+          setError("The outcome is unknown. Check the transfer before retrying.");
+        } else {
+          setError(message);
+        }
+        return;
+      }
+
+      await updateJournal(journalId, {
         status: "confirmed",
-        createdAt: Date.now(),
-      });
+        lastCheckedAt: Date.now(),
+      }).catch(() => undefined);
       await queryClient.invalidateQueries({ queryKey: ["history-transfers"] });
       await queryClient.invalidateQueries({ queryKey: ["journal"] });
+      await queryClient.invalidateQueries({ queryKey: ["v4-balances"] });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const reconcile = async () => {
+    if (!client) return;
+    setReconciling(true);
+    setError(null);
+    try {
+      await reconcileJournal(client);
+      await queryClient.invalidateQueries({ queryKey: ["journal"] });
+      await queryClient.invalidateQueries({ queryKey: ["history-transfers"] });
       await queryClient.invalidateQueries({ queryKey: ["v4-balances"] });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setBusy(null);
+      setReconciling(false);
     }
   };
 
@@ -76,6 +131,12 @@ export default function History() {
         Local journal of sends and claims, reconciled against the on-chain transfer record.
         An open transfer can be refunded after its expiry height.
       </p>
+
+      <div className="row gap">
+        <button className="ghost" onClick={reconcile} disabled={reconciling || !client}>
+          {reconciling ? "Checking…" : "Check pending writes"}
+        </button>
+      </div>
 
       {error && <p className="error">{error}</p>}
 
@@ -100,7 +161,14 @@ export default function History() {
                   {new Date(entry.createdAt).toLocaleString()}
                 </td>
                 <td>{entry.kind}</td>
-                <td className="mono small">{entry.summary}</td>
+                <td className="mono small">
+                  {entry.summary}
+                  {entry.status === "unknown" && !entry.transfer && (
+                    <div className="muted small">
+                      Outcome unknown; check the chain before resending.
+                    </div>
+                  )}
+                </td>
                 <td>{chain?.status ?? entry.status ?? "—"}</td>
                 <td>
                   {chain?.status === "open" && expired && (

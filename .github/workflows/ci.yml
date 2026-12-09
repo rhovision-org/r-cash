@@ -10,6 +10,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# No job retries. A test that passes only on retry is flaky and is not release evidence.
 jobs:
   languages:
     runs-on: ubuntu-latest

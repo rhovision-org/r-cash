@@ -141,8 +141,12 @@ sender cannot opt out of the minimum or the maximum.
 ```
 
 The secret is never included. `Account.transfers` returns the owner's op map. The web app
-keeps an IndexedDB journal of writes before submission and reconciles pending entries on
-boot, so a user can see a send that has not yet finalized.
+writes an IndexedDB journal entry, including the opId and the chain identity, before it calls
+the wallet; if that write is refused, nothing is sent. On unlock it reconciles `pending` and
+`unknown` entries against the transfer record and the op ledger. Only a definite on-chain
+answer clears an entry: a failed read leaves it as it was, and an ambiguous outcome is
+`unknown`, not `failed`. See [Client write safety and test
+discipline](../trust/client-hardening.md).
 
 ## The honest limitations
 
@@ -153,8 +157,8 @@ boot, so a user can see a send that has not yet finalized.
 - **A lost secret is unrecoverable before expiry.** The sender can refund after expiry, but
   cannot recover the funds earlier.
 - **The memo is public.** It is not a private message.
-- **A pending send is not a completed send.** The client must wait for finality and reconcile
-  the opId.
+- **A pending send is not a completed send.** The client waits for a finalized, non-rejected
+  inclusion and reconciles the opId; a timeout leaves the receipt `unknown`.
 
 > **Where to go deeper.** Payment requirements are in
 > [`docs/SPEC.md` §5](https://github.com/rhovision-org/r-cash/blob/main/docs/SPEC.md#5-payments).

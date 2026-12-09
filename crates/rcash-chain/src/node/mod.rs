@@ -97,6 +97,63 @@ pub struct BlockInfo {
     pub timestamp: i64,
 }
 
+/// The `blockInfo` half of `GET /api/v1/block/{hash}`: what a client needs to confirm
+/// that the block a deploy status named is the block the node actually serves.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockSummary {
+    #[serde(default)]
+    pub block_hash: String,
+    #[serde(default)]
+    pub block_number: i64,
+    #[serde(default)]
+    pub shard_id: String,
+    /// Deploy signatures the merge rejected in this block. A rejected deploy's effect did
+    /// not happen, so it is never success even if `deploy-status` said processed.
+    #[serde(default)]
+    pub rejected_deploys: Vec<String>,
+}
+
+/// One deploy listed in a block.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockDeploy {
+    /// The deploy id (the deploy signature, hex).
+    #[serde(default)]
+    pub sig: String,
+    #[serde(default)]
+    pub errored: bool,
+    #[serde(default)]
+    pub system_deploy_error: String,
+}
+
+/// The `GET /api/v1/block/{hash}` body.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockResponse {
+    pub block_info: BlockSummary,
+    #[serde(default)]
+    pub deploys: Vec<BlockDeploy>,
+}
+
+/// A deploy confirmed included in a finalized block on the signed chain.
+///
+/// This is the only value that may clear a write receipt. A raw [`DeployStatus`] is the
+/// node's provisional claim; it says nothing about merge rejection, block membership or
+/// finality.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedInclusion {
+    pub block_hash: String,
+    pub block_number: i64,
+    pub shard_id: String,
+    /// The genesis the terminal identity check verified, when one was supplied.
+    pub genesis_hash: Option<GenesisHash>,
+    /// True when the block lists the deploy as errored; the fee was charged and the effect
+    /// did not happen.
+    pub errored: bool,
+    pub system_deploy_error: Option<String>,
+}
+
 /// The deploy execution status returned by the node.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all_fields = "camelCase")]
@@ -115,6 +172,11 @@ pub enum DeployStatus {
 }
 
 impl DeployStatus {
+    /// The node's **provisional** claim that a deploy executed successfully.
+    ///
+    /// This is not proof of success: a merge can still reject the deploy, the block may not
+    /// be final, and the node may have reset to another chain. Only
+    /// [`NodeClient::verify_inclusion`] clears a write receipt.
     pub fn is_success(&self) -> bool {
         matches!(self, DeployStatus::ProcessedWithSuccess { .. })
     }
@@ -423,6 +485,24 @@ impl NodeClient {
         expected: &ChainIdentity,
         timeout: Option<Duration>,
     ) -> Result<GenesisHash, ChainError> {
+        // The live status is checked first: a node serving another shard or network must be
+        // refused even if its `/shards` row happens to carry a matching genesis name.
+        let status = self.status_on(base, timeout).await?;
+        if !status.shard_id.is_empty() && status.shard_id != expected.shard_id {
+            return Err(ChainError::SigningShardMismatch {
+                expected: expected.shard_id.clone(),
+                actual: status.shard_id,
+            });
+        }
+        if let Some(expected_network) = &expected.network_id {
+            if !status.network_id.is_empty() && &status.network_id != expected_network {
+                return Err(ChainError::SigningNetworkMismatch {
+                    base: base.to_string(),
+                    expected: expected_network.clone(),
+                    actual: status.network_id,
+                });
+            }
+        }
         let shards = self
             .shards_on(base, timeout)
             .await
@@ -1276,7 +1356,7 @@ impl NodeClient {
         }
     }
 
-    /// `GET /api/is-finalized/{blockHash}`.
+    /// `GET /api/is-finalized/{blockHash}` through read routing.
     pub async fn is_finalized(&self, block_hash: &str) -> Result<bool, ChainError> {
         let body = self
             .read_request(
@@ -1288,9 +1368,74 @@ impl NodeClient {
         serde_json::from_str(&body).map_err(Into::into)
     }
 
-    /// Poll until the block is final.
+    /// `GET /api/is-finalized/{blockHash}` on one node.
+    ///
+    /// A finality read that decides whether a write is safe must hit the node the write was
+    /// bound to. Read routing could ask a different chain.
+    pub async fn is_finalized_on(&self, base: &str, block_hash: &str) -> Result<bool, ChainError> {
+        let body = self
+            .request_on(
+                base,
+                Method::Get,
+                &format!("/api/is-finalized/{block_hash}"),
+                None,
+                None,
+            )
+            .await?;
+        serde_json::from_str(&body).map_err(Into::into)
+    }
+
+    /// `GET /api/v1/block/{hash}` on one node.
+    pub async fn block_detail_on(
+        &self,
+        base: &str,
+        block_hash: &str,
+    ) -> Result<BlockResponse, ChainError> {
+        let body = self
+            .request_on(
+                base,
+                Method::Get,
+                &format!("/api/v1/block/{block_hash}"),
+                None,
+                None,
+            )
+            .await?;
+        let detail: BlockResponse = serde_json::from_str(&body)?;
+        if !detail
+            .block_info
+            .block_hash
+            .eq_ignore_ascii_case(block_hash)
+        {
+            return Err(ChainError::BlockMismatch {
+                requested: block_hash.to_string(),
+                actual: detail.block_info.block_hash,
+            });
+        }
+        Ok(detail)
+    }
+
+    /// Poll until the block is final (read routing).
     pub async fn wait_finalized(
         &self,
+        block_hash: &str,
+        policy: PollPolicy,
+    ) -> Result<(), ChainError> {
+        self.wait_finalized_in(None, block_hash, policy).await
+    }
+
+    /// Poll until the block is final on one node.
+    pub async fn wait_finalized_on(
+        &self,
+        base: &str,
+        block_hash: &str,
+        policy: PollPolicy,
+    ) -> Result<(), ChainError> {
+        self.wait_finalized_in(Some(base), block_hash, policy).await
+    }
+
+    async fn wait_finalized_in(
+        &self,
+        base: Option<&str>,
         block_hash: &str,
         policy: PollPolicy,
     ) -> Result<(), ChainError> {
@@ -1305,7 +1450,11 @@ impl NodeClient {
                 });
             }
             let mut retry_after = None;
-            match self.is_finalized(block_hash).await {
+            let checked = match base {
+                Some(base) => self.is_finalized_on(base, block_hash).await,
+                None => self.is_finalized(block_hash).await,
+            };
+            match checked {
                 Ok(true) => return Ok(()),
                 Ok(false) => last = "not final".to_string(),
                 Err(ChainError::Transport(e)) => last = e,
@@ -1330,6 +1479,87 @@ impl NodeClient {
             attempt = attempt.saturating_add(1);
             sleep(delay).await;
         }
+    }
+
+    /// Confirm that a processed deploy is actually included in a finalized block on the
+    /// signed chain.
+    ///
+    /// A `ProcessedWithSuccess` status is the node's provisional claim. A merge can still
+    /// reject the deploy, the block may not be final, and the node may have reset to a
+    /// different chain since the write. This reads the block from the node the write was
+    /// bound to, requires the deploy id in its deploy list and absent from
+    /// `rejectedDeploys`, waits for finality, and (when `expected` is supplied) re-checks
+    /// the terminal network, shard and genesis.
+    pub async fn verify_inclusion(
+        &self,
+        deploy_id: &str,
+        status: &DeployStatus,
+        expected: Option<&ChainIdentity>,
+        policy: PollPolicy,
+    ) -> Result<VerifiedInclusion, ChainError> {
+        let block = status.block().ok_or_else(|| {
+            ChainError::Decode("a processed deploy must name its inclusion block".into())
+        })?;
+        let base = self
+            .bound_base(deploy_id)
+            .unwrap_or_else(|| self.base.clone());
+        let detail = self.block_detail_on(&base, &block.block_hash).await?;
+        if detail.block_info.block_number != block.block_number {
+            return Err(ChainError::BlockMismatch {
+                requested: format!(
+                    "block {} at height {}",
+                    block.block_hash, block.block_number
+                ),
+                actual: format!(
+                    "block {} at height {}",
+                    detail.block_info.block_hash, detail.block_info.block_number
+                ),
+            });
+        }
+        if let Some(identity) = expected {
+            if !detail.block_info.shard_id.is_empty()
+                && detail.block_info.shard_id != identity.shard_id
+            {
+                return Err(ChainError::BlockShardMismatch {
+                    expected: identity.shard_id.clone(),
+                    actual: detail.block_info.shard_id.clone(),
+                });
+            }
+        }
+        if detail
+            .block_info
+            .rejected_deploys
+            .iter()
+            .any(|rejected| rejected.eq_ignore_ascii_case(deploy_id))
+        {
+            return Err(ChainError::MergeRejected {
+                deploy_id: deploy_id.to_string(),
+                block_hash: block.block_hash.clone(),
+            });
+        }
+        let deployed = detail
+            .deploys
+            .iter()
+            .find(|deployed| deployed.sig.eq_ignore_ascii_case(deploy_id))
+            .ok_or_else(|| ChainError::DeployNotIncluded {
+                deploy_id: deploy_id.to_string(),
+                block_hash: block.block_hash.clone(),
+            })?;
+        let system_deploy_error = (!deployed.system_deploy_error.is_empty())
+            .then(|| deployed.system_deploy_error.clone());
+        self.wait_finalized_on(&base, &block.block_hash, policy)
+            .await?;
+        if let Some(identity) = expected {
+            self.verify_identity_on(&base, identity, None).await?;
+        }
+        Ok(VerifiedInclusion {
+            block_hash: block.block_hash.clone(),
+            block_number: detail.block_info.block_number,
+            shard_id: detail.block_info.shard_id,
+            genesis_hash: expected.map(|identity| identity.genesis_hash),
+            errored: deployed.errored || system_deploy_error.is_some(),
+            system_deploy_error,
+        })
     }
 
     /// `POST /api/v1/explore-deploy` with a bare JSON string term.
@@ -1816,5 +2046,324 @@ mod refusal_tests {
             .deploy_body("{}", "deadbeef", 10)
             .await
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod inclusion_tests {
+    use super::*;
+    use async_trait::async_trait;
+    use std::sync::{Arc, Mutex};
+    use transport::{HttpRequest, HttpResponse, Transport};
+
+    type Log = Arc<Mutex<Vec<String>>>;
+    type Handler = Box<dyn Fn(&HttpRequest) -> Result<HttpResponse, ChainError> + Send + Sync>;
+
+    struct Scripted {
+        log: Log,
+        handler: Handler,
+    }
+
+    #[async_trait(?Send)]
+    impl Transport for Scripted {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ChainError> {
+            self.log.lock().unwrap().push(request.url.clone());
+            (self.handler)(&request)
+        }
+    }
+
+    fn response(status: u16, body: impl Into<String>) -> HttpResponse {
+        HttpResponse {
+            status,
+            body: body.into(),
+            retry_after: None,
+        }
+    }
+
+    fn client(
+        handler: impl Fn(&HttpRequest) -> Result<HttpResponse, ChainError> + Send + Sync + 'static,
+    ) -> (NodeClient, Log) {
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let transport = Arc::new(Scripted {
+            log: log.clone(),
+            handler: Box::new(handler),
+        });
+        let client = NodeClient::with_transport("http://node:40403", transport).unwrap();
+        (client, log)
+    }
+
+    fn policy() -> PollPolicy {
+        PollPolicy::new(Duration::from_millis(1), Duration::from_millis(25))
+    }
+
+    fn status_body(shard: &str, network: &str) -> String {
+        serde_json::json!({
+            "address": "aa",
+            "networkId": network,
+            "shardId": shard,
+            "latestBlockNumber": 10,
+            "minPhloPrice": 1,
+            "proposer": true,
+            "acceptsDeploys": true,
+        })
+        .to_string()
+    }
+
+    fn shards_body(genesis: &str, shard: &str) -> String {
+        serde_json::json!({
+            "primaryShard": shard,
+            "shardCount": 1,
+            "shards": [{
+                "shardId": shard,
+                "primary": true,
+                "genesisHash": genesis,
+                "latestBlockNumber": 10
+            }]
+        })
+        .to_string()
+    }
+
+    fn block_body(rejected: &[&str], deploys: &[(&str, bool, &str)], shard: &str) -> String {
+        let deploys: Vec<_> = deploys
+            .iter()
+            .map(|(sig, errored, system_error)| {
+                serde_json::json!({
+                    "sig": sig,
+                    "errored": errored,
+                    "systemDeployError": system_error,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "blockInfo": {
+                "blockHash": "beef",
+                "blockNumber": 1,
+                "shardId": shard,
+                "rejectedDeploys": rejected,
+            },
+            "deploys": deploys,
+        })
+        .to_string()
+    }
+
+    fn processed() -> DeployStatus {
+        DeployStatus::ProcessedWithSuccess {
+            deploy_result: Vec::new(),
+            block: BlockInfo {
+                block_hash: "beef".into(),
+                block_number: 1,
+                shard_id: "/root".into(),
+                timestamp: 0,
+            },
+        }
+    }
+
+    fn serving(
+        rejected: Vec<String>,
+        deploys: Vec<(String, bool, String)>,
+        finalized: bool,
+    ) -> impl Fn(&HttpRequest) -> Result<HttpResponse, ChainError> + Send + Sync + 'static {
+        move |request: &HttpRequest| {
+            if request.url.contains("/api/v1/block/") {
+                let deploys: Vec<_> = deploys
+                    .iter()
+                    .map(|(sig, errored, error)| (sig.as_str(), *errored, error.as_str()))
+                    .collect();
+                let rejected: Vec<&str> = rejected.iter().map(String::as_str).collect();
+                Ok(response(200, block_body(&rejected, &deploys, "/root")))
+            } else if request.url.contains("/api/is-finalized/") {
+                Ok(response(200, finalized.to_string()))
+            } else if request.url.ends_with("/api/v1/status") {
+                Ok(response(200, status_body("/root", "testnet")))
+            } else if request.url.ends_with("/api/v1/shards") {
+                Ok(response(200, shards_body(&"ab".repeat(32), "/root")))
+            } else {
+                panic!("unexpected URL {}", request.url)
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_merge_rejected_deploy_is_not_success() {
+        let (client, _) = client(serving(
+            vec!["dep1".to_string()],
+            vec![("dep1".to_string(), false, String::new())],
+            true,
+        ));
+        let error = client
+            .verify_inclusion("dep1", &processed(), None, policy())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ChainError::MergeRejected { .. }),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deploy_missing_from_the_block_list_is_not_included() {
+        let (client, _) = client(serving(
+            Vec::new(),
+            vec![("other".to_string(), false, String::new())],
+            true,
+        ));
+        let error = client
+            .verify_inclusion("dep1", &processed(), None, policy())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ChainError::DeployNotIncluded { .. }),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_errored_deploy_in_the_block_is_a_failure() {
+        let (client, _) = client(serving(
+            Vec::new(),
+            vec![("dep1".to_string(), true, "boom".to_string())],
+            true,
+        ));
+        let inclusion = client
+            .verify_inclusion("dep1", &processed(), None, policy())
+            .await
+            .unwrap();
+        assert!(inclusion.errored);
+        assert_eq!(inclusion.system_deploy_error.as_deref(), Some("boom"));
+    }
+
+    #[tokio::test]
+    async fn a_block_that_disagrees_with_deploy_status_is_refused() {
+        let (client, _) = client(|request| {
+            if request.url.contains("/api/v1/block/") {
+                Ok(response(
+                    200,
+                    serde_json::json!({
+                        "blockInfo": {"blockHash": "cafe", "blockNumber": 1, "shardId": "/root"},
+                        "deploys": [{"sig": "dep1", "errored": false}]
+                    })
+                    .to_string(),
+                ))
+            } else {
+                panic!("unexpected URL {}", request.url)
+            }
+        });
+        let error = client
+            .verify_inclusion("dep1", &processed(), None, policy())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ChainError::BlockMismatch { .. }),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn success_requires_a_finalized_block() {
+        let (client, _) = client(serving(
+            Vec::new(),
+            vec![("dep1".to_string(), false, String::new())],
+            false,
+        ));
+        let error = client
+            .verify_inclusion("dep1", &processed(), None, policy())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ChainError::StillUnknown { .. }),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn finality_and_block_reads_use_the_bound_node() {
+        let (client, log) = client(serving(
+            Vec::new(),
+            vec![("dep1".to_string(), false, String::new())],
+            true,
+        ));
+        client.bind_write("dep1", "http://bound:40403");
+        client
+            .verify_inclusion("dep1", &processed(), None, policy())
+            .await
+            .unwrap();
+        let urls = log.lock().unwrap().clone();
+        assert!(!urls.is_empty());
+        assert!(
+            urls.iter()
+                .all(|url| url.starts_with("http://bound:40403/")),
+            "{urls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_genesis_change_after_finality_is_refused() {
+        let (client, log) = client(|request| {
+            if request.url.contains("/api/v1/block/") {
+                Ok(response(
+                    200,
+                    block_body(&[], &[("dep1", false, "")], "/root"),
+                ))
+            } else if request.url.contains("/api/is-finalized/") {
+                Ok(response(200, "true"))
+            } else if request.url.ends_with("/api/v1/status") {
+                Ok(response(200, status_body("/root", "testnet")))
+            } else if request.url.ends_with("/api/v1/shards") {
+                // The chain reset after the deploy was signed.
+                Ok(response(200, shards_body(&"cd".repeat(32), "/root")))
+            } else {
+                panic!("unexpected URL {}", request.url)
+            }
+        });
+        let expected = ChainIdentity::new(
+            Some("testnet".into()),
+            "/root",
+            GenesisHash::parse_hex(&"ab".repeat(32)).unwrap(),
+        )
+        .unwrap();
+        let error = client
+            .verify_inclusion("dep1", &processed(), Some(&expected), policy())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ChainError::GenesisMismatch { .. }),
+            "{error:?}"
+        );
+        let urls = log.lock().unwrap().clone();
+        assert!(urls.iter().any(|url| url.ends_with("/api/v1/shards")));
+    }
+
+    #[tokio::test]
+    async fn a_terminal_network_mismatch_is_refused() {
+        let (client, _) = client(|request| {
+            if request.url.contains("/api/v1/block/") {
+                Ok(response(
+                    200,
+                    block_body(&[], &[("dep1", false, "")], "/root"),
+                ))
+            } else if request.url.contains("/api/is-finalized/") {
+                Ok(response(200, "true"))
+            } else if request.url.ends_with("/api/v1/status") {
+                Ok(response(200, status_body("/root", "someone-else")))
+            } else if request.url.ends_with("/api/v1/shards") {
+                Ok(response(200, shards_body(&"ab".repeat(32), "/root")))
+            } else {
+                panic!("unexpected URL {}", request.url)
+            }
+        });
+        let expected = ChainIdentity::new(
+            Some("testnet".into()),
+            "/root",
+            GenesisHash::parse_hex(&"ab".repeat(32)).unwrap(),
+        )
+        .unwrap();
+        let error = client
+            .verify_inclusion("dep1", &processed(), Some(&expected), policy())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ChainError::SigningNetworkMismatch { .. }),
+            "{error:?}"
+        );
     }
 }

@@ -58,6 +58,9 @@ v0.5 prototype, not an audit.
 | Private key in the DOM | Key stays in WASM; encrypted keystore in IndexedDB; password never stored |
 | Claim secret leak via storage | Secret stays in the URL fragment; not written to localStorage, IndexedDB or logs |
 | Blind retry double-spends | Native op cache and on-chain opId; a cached retry reuses the signed bytes |
+| Lost HTTP response after submit | Receipt before POST; op cache or journal; only a finalized inclusion on the signed genesis clears it |
+| Chain reset between signing and finality | Terminal genesis and network re-check; a mismatch refuses success and keeps the receipt |
+| Processed deploy rejected by a merge | Inclusion read checks `rejectedDeploys` and positive block membership; a rejected deploy is not success |
 
 ## Trust boundaries
 
