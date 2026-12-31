@@ -1,0 +1,73 @@
+// Current native ERTP boundary: strict brand, delta vs cumulative balance,
+// spent/foreign refusal and preservation of foreign payment.
+new rl(`rho:registry:lookup`), rootCh, ertpCh, afCh, ac, oCh,
+    bCh, iCh, pCh, fundCh, w1, w2, aCh, d1, fCh, d2, spentCh,
+    kitCh, mintCh, foreignCh, liveCh, foreignAmtCh, postCh,
+    deployId(`rho:rchain:deployId`), deployerId(`rho:rchain:deployerId`)
+in {
+  rl!(`__ROOT_URI__`, *rootCh) | rl!(`rho:rchain:ertp`, *ertpCh) |
+  for (Root <- rootCh; @(_, ERTP) <- ertpCh) {
+    Root!("resolve", "component:account-factory", 1, *afCh) |
+    for (@(true, afUri, _) <- afCh) {
+      rl!(afUri, *ac) |
+      for (AccountFactory <- ac) {
+        AccountFactory!("getOrCreate", "__PUBKEY__".hexToBytes(), *oCh) |
+        for (@(true, account, _) <- oCh) {
+          @account!("balance", *deployerId, "REV", *bCh) |
+          @ERTP!("getRevIssuer", *iCh) |
+          for (@(true, before) <- bCh; @(revBrand, issuer) <- iCh) {
+            @issuer!("makeEmptyPurse", *pCh) |
+            for (@(true, purse) <- pCh) {
+              @purse!("revFund", *deployerId, 200000, *fundCh) |
+              for (@fund <- fundCh) {
+                @purse!("withdraw", (revBrand, 100000), *w1) |
+                for (@(true, payment1) <- w1) {
+                  @issuer!("getAmountOf", payment1, *aCh) |
+                  for (@amount1 <- aCh) {
+                    @account!("deposit", *deployerId, "REV", payment1, *d1) |
+                    for (@dep1 <- d1) {
+                      @purse!("withdraw", (revBrand, 100000), *w2) |
+                      @account!("depositFacet", "REV", *fCh) |
+                      for (@(true, payment2) <- w2; @(true, facet) <- fCh) {
+                        @facet!("deposit", payment2, *d2) |
+                        for (@dep2 <- d2) {
+                          @facet!("deposit", payment2, *spentCh) |
+                          @ERTP!("makeIssuerKit", "foreign-test", "nat", *kitCh) |
+                          for (@spent <- spentCh; @(foreignBrand, mint, foreignIssuer) <- kitCh) {
+                            @mint!("mintPayment", (foreignBrand, 7), *mintCh) |
+                            for (@(true, foreignPayment) <- mintCh) {
+                              @account!("deposit", *deployerId, "REV", foreignPayment, *foreignCh) |
+                              for (@foreign <- foreignCh) {
+                                @foreignIssuer!("isLive", foreignPayment, *liveCh) |
+                                @foreignIssuer!("getAmountOf", foreignPayment, *foreignAmtCh) |
+                                @account!("balance", *deployerId, "REV", *postCh) |
+                                for (@live <- liveCh; @foreignAmt <- foreignAmtCh; @post <- postCh) {
+                                  match (spent, foreign) {
+                                    ((false, _), (false, _)) => {
+                                      deployId!([before, fund == (true, (revBrand, 200000)),
+                                        amount1 == (true, (revBrand, 100000)),
+                                        dep1 == (true, before + 100000),
+                                        dep2 == (true, (revBrand, before + 200000)),
+                                        live == (true, true),
+                                        foreignAmt == (true, (foreignBrand, 7)),
+                                        post == (true, before + 200000)])
+                                    }
+                                    _ => { deployId!([false]) }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

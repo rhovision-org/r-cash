@@ -873,7 +873,7 @@ surplus. `psmDebt` is signed. `badDebt` is a cumulative memo outside the identit
 ### 18.3 Refusal strings
 
 ```
-action  age  already active  already provisioned  amount  amount mismatch  asset  asset mismatch  bad attestation
+action  age  already active  already provisioned  amount  amount mismatch  asset  asset or balance  asset mismatch  bad attestation
 bad auth  bad buffer authority  bad burn authority  bad custody authority  bad directory authority  bad index
 bad index authority  bad liquidation authority  bad mint authority  bad savings authority
 bad secret  bad settlement authority  bad signature  bad sponsor  bad sponsor signature
@@ -882,7 +882,7 @@ below threshold  bonus  book expiry  bps  brand mismatch  buffer  burn  ceiling 
 closed  conflict  currency mismatch  custody  default expiry  deposit  depth  depth floor  duplicate  early
 exists  expired  expiry  external attestation  external decimals  external kind  feed attestation
 feed inactive  feed info  first deposit balance  frozen  funded  future price  healthy  height
-height not monotonic  issuer mismatch  kind  kind mismatch  lock beneficiary  lock height  lock too short  lock unfunded  locked  max debt
+height not monotonic  invalid branded amount  issuer mismatch  kind  kind mismatch  lock beneficiary  lock height  lock too short  lock unfunded  locked  max debt
 max expiry  max memo  max op id  max stipend  max supply  max trade  mcr  memo  min amount  min debt
 min liquidity  min rev  min stable  min ticket  minimum  no account  no attestation  no currency
 no feed  no lock  no market  no purse  no rate  no shares  no slot  no system  no terms  no vault  not LP

@@ -144,7 +144,7 @@ in {
                                     Nil => { ret2!((false, "no purse")) }
                                     entry => {
                                       match entry.get("purse") { p => {
-                                        @p!("deposit", *payment, *ret2)
+                                        new rawNatCh in { @p!("deposit", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == entry.get("brand"), value) { (true, Int) => { if (value >= 0) { ret2!((true, value)) } else { ret2!(1 / 0) } } _ => { ret2!(1 / 0) } } } (false, reason) => { ret2!((false, reason)) } _ => { ret2!(1 / 0) } } } }
                                       } }
                                     }
                                   }
@@ -195,7 +195,7 @@ in {
                                     Nil => { ret2!((false, "no purse")) }
                                     entry => {
                                       match entry.get("purse") { p => {
-                                        @p!("getCurrentAmount", *ret2)
+                                        new rawNatCh in { @p!("getCurrentAmount", *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == entry.get("brand"), value) { (true, Int) => { if (value >= 0) { ret2!((true, value)) } else { ret2!((false, "invalid branded amount")) } } _ => { ret2!((false, "invalid branded amount")) } } } (false, reason) => { ret2!((false, reason)) } _ => { ret2!((false, "invalid branded amount")) } } } }
                                       } }
                                     }
                                   }

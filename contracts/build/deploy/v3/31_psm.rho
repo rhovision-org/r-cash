@@ -17,7 +17,7 @@ new
   rs(`rho:registry:insertArbitrary`),
   deployerId(`rho:rchain:deployerId`),
   deployId(`rho:rchain:deployId`),
-  scCh, issuerCh, ertpCh, revIssuerCh, psmRevPurseCh,
+  scCh, issuerCh, stableBrandCh, ertpCh, revIssuerCh, psmRevPurseCh,
   uriCh, attCh
 in {
 
@@ -25,9 +25,9 @@ in {
   // not a dynamic registry capability read per arm.
   rl!(`__STABLECOIN_URI__`, *scCh) |
   for (Stablecoin <- scCh) {
-    Stablecoin!("issuer", *issuerCh)
+    Stablecoin!("issuer", *issuerCh) | Stablecoin!("brand", *stableBrandCh)
   } |
-  for (@issuerReply <- issuerCh) { match issuerReply { (true, issuer) => {
+  for (@issuerReply <- issuerCh; @(true, stableBrand) <- stableBrandCh) { match issuerReply { (true, issuer) => {
     rl!(`rho:rchain:ertp`, *ertpCh) |
     for (@(_, ERTP) <- ertpCh) {
       @ERTP!("getRevIssuer", *revIssuerCh) |
@@ -198,7 +198,7 @@ in {
               for (@w <- wCh) {
                 match w {
                   (true, revPayment) => {
-                    revFacet!("deposit", revPayment, *depCh) |
+                    new rawNatCh in { revFacet!("deposit", revPayment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == revBrand, value) { (true, Int) => { if (value >= 0) { depCh!((true, value)) } else { depCh!(Nil) } } _ => { depCh!(Nil) } } } (false, reason) => { depCh!((false, reason)) } _ => { depCh!(Nil) } } } } |
                     for (@dep <- depCh) {
                       match dep {
                         (true, _) => {
@@ -232,7 +232,7 @@ in {
   // retained as extra REV backing.
   contract psmBuyCommit(@stableOut, @fee, @st, @psmRevPurse, payment, stableFacet, ret2) = {
     new dCh, mCh, depCh in {
-      @psmRevPurse!("deposit", *payment, *dCh) |
+      new rawNatCh in { @psmRevPurse!("deposit", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == revBrand, value) { (true, Int) => { if (value >= 0) { dCh!((true, value)) } else { dCh!(Nil) } } _ => { dCh!(Nil) } } } (false, reason) => { dCh!((false, reason)) } _ => { dCh!(Nil) } } } } |
       for (@d <- dCh) {
         match d {
           (true, _) => {
@@ -245,7 +245,7 @@ in {
             for (@m <- mCh) {
               match m {
                 (true, stablePayment, _) => {
-                  stableFacet!("deposit", stablePayment, *depCh) |
+                  new rawNatCh in { stableFacet!("deposit", stablePayment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == stableBrand, value) { (true, Int) => { if (value >= 0) { depCh!((true, value)) } else { depCh!(Nil) } } _ => { depCh!(Nil) } } } (false, reason) => { depCh!((false, reason)) } _ => { depCh!(Nil) } } } } |
                   for (@dep <- depCh) {
                     match dep {
                       (true, _) => {
@@ -306,11 +306,11 @@ in {
 
   contract PegStabilityModule(@"fundRev", payment, ret2) = {
     new amtCh, dCh in {
-      @revIssuer!("getAmountOf", *payment, *amtCh) |
+      new rawNatCh in { @revIssuer!("getAmountOf", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == revBrand, value) { (true, Int) => { if (value >= 0) { amtCh!((true, value)) } else { amtCh!(Nil) } } _ => { amtCh!(Nil) } } } (false, reason) => { amtCh!((false, reason)) } _ => { amtCh!(Nil) } } } } |
       for (@a <- amtCh) {
         match a {
           (true, amount) => {
-            @psmRevPurse!("deposit", *payment, *dCh) |
+            new rawNatCh in { @psmRevPurse!("deposit", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == revBrand, value) { (true, Int) => { if (value >= 0) { dCh!((true, value)) } else { dCh!(Nil) } } _ => { dCh!(Nil) } } } (false, reason) => { dCh!((false, reason)) } _ => { dCh!(Nil) } } } } |
             for (@d <- dCh) {
               match d {
                 (true, _) => { ret2!((true, amount)) }
@@ -328,7 +328,7 @@ in {
     new infoCh, amtCh, rateCh, balCh, grossCh, feeCh in {
       psmIssuerInfo!(*infoCh) |
       for (@(maxSupply, _supply) <- infoCh) {
-        @issuer!("getAmountOf", *payment, *amtCh) |
+        new rawNatCh in { @issuer!("getAmountOf", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == stableBrand, value) { (true, Int) => { if (value >= 0) { amtCh!((true, value)) } else { amtCh!(Nil) } } _ => { amtCh!(Nil) } } } (false, reason) => { amtCh!((false, reason)) } _ => { amtCh!(Nil) } } } } |
         for (@a <- amtCh) {
           match a {
             (true, amount) => {
@@ -346,7 +346,7 @@ in {
                           for (@feeRev <- feeCh) {
                             match (grossRev - feeRev) {
                               revOut => {
-                                @psmRevPurse!("getCurrentAmount", *balCh) |
+                                new rawNatCh in { @psmRevPurse!("getCurrentAmount", *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == revBrand, value) { (true, Int) => { if (value >= 0) { balCh!((true, value)) } else { balCh!(Nil) } } _ => { balCh!(Nil) } } } (false, reason) => { balCh!((false, reason)) } _ => { balCh!(Nil) } } } } |
                                 for (@bal <- balCh) {
                                   match bal {
                                     (true, available) => {
@@ -385,7 +385,7 @@ in {
 
   contract PegStabilityModule(@"buyStable", payment, stableFacet, @minStable, ret2) = {
     new amtCh, riskCh, infoCh, rateCh, grossCh, feeCh in {
-      @revIssuer!("getAmountOf", *payment, *amtCh) |
+      new rawNatCh in { @revIssuer!("getAmountOf", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == revBrand, value) { (true, Int) => { if (value >= 0) { amtCh!((true, value)) } else { amtCh!(Nil) } } _ => { amtCh!(Nil) } } } (false, reason) => { amtCh!((false, reason)) } _ => { amtCh!(Nil) } } } } |
         for (@a <- amtCh) {
           match a {
             (true, amount) => {
@@ -543,7 +543,7 @@ in {
 
   contract PegStabilityModule(@"info", ret2) = {
     new balCh in {
-      @psmRevPurse!("getCurrentAmount", *balCh) |
+      new rawNatCh in { @psmRevPurse!("getCurrentAmount", *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == revBrand, value) { (true, Int) => { if (value >= 0) { balCh!((true, value)) } else { balCh!(Nil) } } _ => { balCh!(Nil) } } } (false, reason) => { balCh!((false, reason)) } _ => { balCh!(Nil) } } } } |
       for (@s <<- psmState; @b <- balCh) {
         match b {
           (true, revBalance) => {

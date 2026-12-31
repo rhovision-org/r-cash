@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -131,6 +132,7 @@ def _remote_deploy(term: str, secret: str, phlo_limit: int, phlo_price: int,
                 "--phlo-limit", str(phlo_limit),
                 "--phlo-price", str(phlo_price),
                 *netconfig.pool_argument(base),
+                *(["--no-hostlist"] if os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") == "1" else []),
                 *netconfig.signing_arguments(),
                 "--json", "deploy", path,
             ],
@@ -161,6 +163,17 @@ def _remote_deploy(term: str, secret: str, phlo_limit: int, phlo_price: int,
         raise DevnetError(f"remote deploy failed: {doc['error']}")
     if "success" not in str(doc.get("status", "")).lower():
         raise DevnetError(f"remote deploy not successful: {doc}")
+    if os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") == "1":
+        inclusion = doc.get("inclusion") or {}
+        if (proc.returncode != 0 or doc.get("status") != "processedWithSuccess"
+                or doc.get("finalized") is not True or doc.get("verified") is not True
+                or inclusion.get("errored") is not False
+                or inclusion.get("systemDeployError")
+                or not doc.get("blockHash") or inclusion.get("blockHash") != doc["blockHash"]
+                or inclusion.get("shardId") != SHARD
+                or not netconfig.GENESIS_HASH
+                or inclusion.get("genesisHash") != netconfig.GENESIS_HASH):
+            raise DevnetError(f"no verified finalized inclusion on the pinned chain: {doc}")
     return doc["deployId"]
 
 

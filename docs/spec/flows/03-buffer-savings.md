@@ -67,7 +67,7 @@ stateDiagram-v2
 |---|---|---|---|---|---|---|---|---|---|
 | `BufferOperatorFacet@"deposit"` | `buffer.BufferOperatorFacet.deposit` | mutate | isStablecoinPayment(payment) → asset | surplus = surplus + amount<br>rev = rev + 1 | consume bufferState (arm)<br>post bufferState (arm) | asset (pre) | S3<br>S9 | verified | contracts/src/deploy/v3/31_buffer_savings.rho:344 |
 | `BufferOperatorFacet@"paySavings"` | `buffer.BufferOperatorFacet.paySavings` | mutate | bufferPayAuthCell → payment<br>bufferPurse.withdraw ok → payment | move = floor(surplus * savingsShareBps / 10000)<br>surplus = surplus - (move if move > 0 and savings.totalShares > 0 else 0)<br>savings.totalAssets = totalAssets + (move if move > 0 and savings.totalShares > 0 else 0)<br>rev = rev + 1 | peek bufferState (arm)<br>consume bufferState (arm)<br>post bufferState (arm) | no shares (pre)<br>payment (pre) | S9<br>S10 | verified | contracts/src/deploy/v3/31_buffer_savings.rho:373 |
-| `BufferOperatorFacet@"cover"` | `buffer.BufferOperatorFacet.cover` | mutate | badDebt >= 0 → amount<br>bufferPurse.withdraw ok → payment | newSin = sin + badDebt<br>cancelled = min(surplus, newSin)<br>sin = newSin - cancelled<br>surplus = surplus - cancelled<br>supply = supply - cancelled<br>rev = rev + 1 | peek bufferState (arm)<br>consume bufferState (arm)<br>post bufferState (arm) | amount (pre)<br>payment (pre) | S3<br>S6<br>S9 | verified | contracts/src/deploy/v3/31_buffer_savings.rho:425 |
+| `BufferOperatorFacet@"cover"` | `buffer.BufferOperatorFacet.cover` | mutate | badDebt >= 0 → amount<br>bufferPurse.withdraw ok → payment | newSin = sin + badDebt<br>cancelled = min(surplus, newSin)<br>sin = newSin - cancelled<br>surplus = surplus - cancelled<br>supply = supply - cancelled<br>rev = rev + 1 | peek bufferState (arm)<br>consume bufferState (arm)<br>post bufferState (arm) | amount (pre)<br>payment (pre) | S3<br>S6<br>S9 | verified | contracts/src/deploy/v3/31_buffer_savings.rho:456 |
 
 ### BufferAuthLedger
 
@@ -81,7 +81,7 @@ stateDiagram-v2
 
 | arm | transition | kind | guards | effects | access | refusals | invariants | status | source |
 |---|---|---|---|---|---|---|---|---|---|
-| `BufferAuthLedger@"rotate"` | `buffer.BufferAuthLedger.rotate` | create | Governor.authorize ok → replay<br>kind = "bufferDeposit" or kind = "bufferPay" or kind = "bufferCover" or kind = "savingsNotify" → action | auth = fresh new-bound auth | — | action (pre) | — | verified | contracts/src/deploy/v3/31_buffer_savings.rho:492 |
+| `BufferAuthLedger@"rotate"` | `buffer.BufferAuthLedger.rotate` | create | Governor.authorize ok → replay<br>kind = "bufferDeposit" or kind = "bufferPay" or kind = "bufferCover" or kind = "savingsNotify" → action | auth = fresh new-bound auth | — | action (pre) | — | verified | contracts/src/deploy/v3/31_buffer_savings.rho:523 |
 
 ### BufferFacetShop
 
@@ -96,5 +96,5 @@ stateDiagram-v2
 
 | arm | transition | kind | guards | effects | access | refusals | invariants | status | source |
 |---|---|---|---|---|---|---|---|---|---|
-| `BufferFacetShop@"provision"` | `buffer.BufferFacetShop.provision` | mutate | sponsorHex = sponsorPublic → bad sponsor<br>kinds = "buffer" → action<br>sigOk over canonical payload → bad sponsor signature<br>deadline >= block height → expired<br>nonce unused → replay | nonces[nonce] = consumed<br>facet = BufferOperatorFacet | consume bufferShopUriState (arm)<br>post bufferShopUriState (arm)<br>consume bufferNonceState (arm)<br>post bufferNonceState (arm) | action (pre)<br>bad sponsor (pre)<br>bad sponsor signature (pre)<br>expired (pre)<br>replay (pre, repost) | — | verified | contracts/src/deploy/v3/31_buffer_savings.rho:546 |
-| `BufferFacetShop@"isFacet"` | `buffer.BufferFacetShop.isFacet` | read | — | reply = true or false | — | — | — | verified | contracts/src/deploy/v3/31_buffer_savings.rho:609 |
+| `BufferFacetShop@"provision"` | `buffer.BufferFacetShop.provision` | mutate | sponsorHex = sponsorPublic → bad sponsor<br>kinds = "buffer" → action<br>sigOk over canonical payload → bad sponsor signature<br>deadline >= block height → expired<br>nonce unused → replay | nonces[nonce] = consumed<br>facet = BufferOperatorFacet | consume bufferShopUriState (arm)<br>post bufferShopUriState (arm)<br>consume bufferNonceState (arm)<br>post bufferNonceState (arm) | action (pre)<br>bad sponsor (pre)<br>bad sponsor signature (pre)<br>expired (pre)<br>replay (pre, repost) | — | verified | contracts/src/deploy/v3/31_buffer_savings.rho:577 |
+| `BufferFacetShop@"isFacet"` | `buffer.BufferFacetShop.isFacet` | read | — | reply = true or false | — | — | — | verified | contracts/src/deploy/v3/31_buffer_savings.rho:640 |

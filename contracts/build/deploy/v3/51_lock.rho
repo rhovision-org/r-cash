@@ -85,17 +85,31 @@ in {
                             if (untilHeight < now2 + terms.get("lockMinBlocks")) {
                               lockState!(s) | ret2!((false, "lock too short", *lpPayment))
                             } else {
-                              new amtCh in {
-                                @lockPurse!("deposit", *lpPayment, *amtCh) |
-                                for (@amt <- amtCh) {
-                                  match amt {
-                                    (true, shares) => {
-                                      lockState!(s.set("funded", true).set("untilHeight", untilHeight)
-                                                   .set("beneficiary", beneficiaryId)
-                                                   .set("funder", funder).set("shares", shares)) |
-                                      ret2!((true, shares))
+                              new paymentAmtCh, balanceCh in {
+                                new rawNatCh in { @lpIssuer!("getAmountOf", *lpPayment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == lpBrand, value) { (true, Int) => { if (value >= 0) { paymentAmtCh!((true, value)) } else { paymentAmtCh!(Nil) } } _ => { paymentAmtCh!(Nil) } } } (false, reason) => { paymentAmtCh!((false, reason)) } _ => { paymentAmtCh!(Nil) } } } } |
+                                new rawNatCh in { @lockPurse!("getCurrentAmount", *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == lpBrand, value) { (true, Int) => { if (value >= 0) { balanceCh!((true, value)) } else { balanceCh!(Nil) } } _ => { balanceCh!(Nil) } } } (false, reason) => { balanceCh!((false, reason)) } _ => { balanceCh!(Nil) } } } } |
+                                for (@paymentAmt <- paymentAmtCh; @balance <- balanceCh) {
+                                  match (paymentAmt, balance) {
+                                    ((true, shares), (true, 0)) => {
+                                      new amtCh in {
+                                          new rawNatCh in { @lockPurse!("deposit", *lpPayment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == lpBrand, value) { (true, Int) => { if (value >= 0) { amtCh!((true, value)) } else { amtCh!(Nil) } } _ => { amtCh!(Nil) } } } (false, reason) => { amtCh!((false, reason)) } _ => { amtCh!(Nil) } } } } |
+                                          for (@amt <- amtCh) {
+                                            match amt {
+                                              (true, newBalance) => {
+                                                if (newBalance != shares) { ret2!(1 / 0) }
+                                                else {
+                                                  lockState!(s.set("funded", true).set("untilHeight", untilHeight)
+                                                               .set("beneficiary", beneficiaryId)
+                                                               .set("funder", funder).set("shares", shares)) |
+                                                  ret2!((true, shares))
+                                                }
+                                              }
+                                              _ => { ret2!(1 / 0) }
+                                            }
+                                          }
+                                      }
                                     }
-                                    _ => { ret2!(1 / 0) }
+                                    _ => { lockState!(s) | ret2!((false, "asset or balance", *lpPayment)) }
                                   }
                                 }
                               }

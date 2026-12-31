@@ -322,7 +322,7 @@ components:
     transition: buffer.BufferOperatorFacet.cover
     lean: Rholphin.Model.BufferSavings.surplusBuffer_cover
     kind: mutate
-    source: {file: contracts/src/deploy/v3/31_buffer_savings.rho, line: 425}
+    source: {file: contracts/src/deploy/v3/31_buffer_savings.rho, line: 456}
     guards:
     - {id: nonneg, expr: badDebt >= 0, refusal: {reason: amount, phase: pre}}
     - {id: payment_ok, expr: bufferPurse.withdraw ok, refusal: {reason: payment, phase: pre}}
@@ -363,7 +363,7 @@ components:
     transition: buffer.BufferAuthLedger.rotate
     lean: Rholphin.Model.BufferSavings.bufferAuthLedger_rotate
     kind: create
-    source: {file: contracts/src/deploy/v3/31_buffer_savings.rho, line: 492}
+    source: {file: contracts/src/deploy/v3/31_buffer_savings.rho, line: 523}
     guards:
     - {id: governor_authorized, expr: Governor.authorize ok, refusal: {reason: replay, phase: pre}}
     - {id: kind, expr: kind = "bufferDeposit" or kind = "bufferPay" or kind = "bufferCover" or kind = "savingsNotify", refusal: {reason: action, phase: pre}}
@@ -388,7 +388,7 @@ components:
     transition: buffer.BufferFacetShop.provision
     lean: Rholphin.Model.BufferSavings.bufferFacetShop_provision
     kind: mutate
-    source: {file: contracts/src/deploy/v3/31_buffer_savings.rho, line: 546}
+    source: {file: contracts/src/deploy/v3/31_buffer_savings.rho, line: 577}
     guards:
     - {id: sponsor, expr: sponsorHex = sponsorPublic, refusal: {reason: bad sponsor, phase: pre}}
     - {id: kinds, expr: kinds = "buffer", refusal: {reason: action, phase: pre}}
@@ -418,7 +418,7 @@ components:
     transition: buffer.BufferFacetShop.isFacet
     lean: Rholphin.Model.BufferSavings.bufferFacetShop_isFacet
     kind: read
-    source: {file: contracts/src/deploy/v3/31_buffer_savings.rho, line: 609}
+    source: {file: contracts/src/deploy/v3/31_buffer_savings.rho, line: 640}
     guards: []
     effects:
     - {target: reply, formula: 'true or false'}

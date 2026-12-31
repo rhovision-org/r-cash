@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -71,6 +72,14 @@ def faucet_top_up(address: str) -> None:
     The faucet is idempotent below 30,000,000 drops; a suite that funds 15-20m
     from a key needs the precharge reservation on top, so top up before it runs.
     """
+    if os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") == "1":
+        # Qualification genesis pre-funds synthetic roles. Never call a faucet.
+        if netconfig.is_testnet() or netconfig.NODE_URL != "http://127.0.0.1:40403":
+            raise AssertionError("isolated qualification requires local devnet")
+        from testnet_fund import balance
+        if balance(address) < 30_000_000:
+            raise AssertionError("synthetic genesis funding is missing")
+        return
     if netconfig.remote():
         from testnet_fund import ensure
         ensure(address, 30_000_000)

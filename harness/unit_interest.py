@@ -95,8 +95,16 @@ def main() -> int:
     assert debt == MINT, debt
 
     start = node.height()
-    while node.height() < start + 12:
-        time.sleep(1)
+    if os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") == "1":
+        for _ in range(24):
+            if node.height() >= start + 12:
+                break
+            node.tick()
+        if node.height() < start + 12:
+            raise AssertionError("verified local ticks did not advance height")
+    else:
+        while node.height() < start + 12:
+            time.sleep(1)
 
     repay = render(
         "stablecoin_repay_hold",
@@ -108,7 +116,23 @@ def main() -> int:
             "__ASSET__": "V4T",
         },
     )
+    def info(uri, binding):
+        return one(call(uri, binding, f'{binding}!("info", *r) | for (@x <- r) {{ deployId!(x) }}'), secret)[1]
+
+    strict = os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") == "1"
+    if strict:
+        buffer_before = info(entry["bufferUri"], "SurplusBuffer")
+        savings_before = info(entry["savingsUri"], "SavingsPool")
+        assert savings_before["totalShares"] == 0, savings_before
     repaid = one(repay, owner["secret"])[0]
+    if strict:
+        buffer_after = info(entry["bufferUri"], "SurplusBuffer")
+        savings_after = info(entry["savingsUri"], "SavingsPool")
+        retained = buffer_before["surplus"] + repaid["interestPaid"] - repaid["cancelled"]
+        assert repaid["interestPaid"] > 0 and retained * buffer_before["savingsShareBps"] // 10000 > 0
+        assert repaid["savingsPaid"] == 0 and buffer_after["surplus"] == retained
+        assert savings_after["totalShares"] == 0 and savings_after["totalAssets"] == savings_before["totalAssets"]
+        print("ok no-shares rollback: nonzero attempted interest share retained, zero savings paid")
     assert repaid["debt"] > 1_000_000, repaid
     assert repaid["repaid"] == REPAY, repaid
 

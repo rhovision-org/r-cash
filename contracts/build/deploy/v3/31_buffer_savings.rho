@@ -83,7 +83,7 @@ in {
     new oCh, amtCh, dCh, shCh in {
       callerOwner!(*dId, *oCh) |
       for (@ownerId <- oCh) {
-        @issuer!("getAmountOf", *payment, *amtCh) |
+        new natCh in { @issuer!("getAmountOf", *payment, *natCh) | for (@raw <- natCh) { match raw { (true, (aBrand, value)) => { match (aBrand == brand, value) { (true, Int) => { if (value >= 0) { amtCh!((true, value)) } else { amtCh!(Nil) } } _ => { amtCh!(Nil) } } } (false, reason) => { amtCh!((false, reason)) } _ => { amtCh!(Nil) } } } } |
         for (@a <- amtCh) {
           match a {
             (true, amount) => {
@@ -99,7 +99,7 @@ in {
                     if (shares <= 0) {
                       savingsState!(s) | ret2!((false, "shares", *payment))
                     } else {
-                      @savingsPurse!("deposit", *payment, *dCh) |
+                      new natCh in { @savingsPurse!("deposit", *payment, *natCh) | for (@raw <- natCh) { match raw { (true, (aBrand, value)) => { match (aBrand == brand, value) { (true, Int) => { if (value >= 0) { dCh!((true, value)) } else { dCh!(Nil) } } _ => { dCh!(Nil) } } } (false, reason) => { dCh!((false, reason)) } _ => { dCh!(Nil) } } } } |
                       for (@d <- dCh) {
                         match d {
                           (true, _) => {
@@ -175,7 +175,7 @@ in {
         if (ok == false) { ret2!((false, "bad savings authority", *payment)) }
         else {
           new amtCh, dCh in {
-            @issuer!("getAmountOf", *payment, *amtCh) |
+            new natCh in { @issuer!("getAmountOf", *payment, *natCh) | for (@raw <- natCh) { match raw { (true, (aBrand, value)) => { match (aBrand == brand, value) { (true, Int) => { if (value >= 0) { amtCh!((true, value)) } else { amtCh!(Nil) } } _ => { amtCh!(Nil) } } } (false, reason) => { amtCh!((false, reason)) } _ => { amtCh!(Nil) } } } } |
             for (@a <- amtCh) {
               match a {
                 (true, amount) => {
@@ -185,7 +185,7 @@ in {
                     if (s.get("totalShares") <= 0) {
                       savingsState!(s) | ret2!((false, "no shares", *payment))
                     } else {
-                      @savingsPurse!("deposit", *payment, *dCh) |
+                      new natCh in { @savingsPurse!("deposit", *payment, *natCh) | for (@raw <- natCh) { match raw { (true, (aBrand, value)) => { match (aBrand == brand, value) { (true, Int) => { if (value >= 0) { dCh!((true, value)) } else { dCh!(Nil) } } _ => { dCh!(Nil) } } } (false, reason) => { dCh!((false, reason)) } _ => { dCh!(Nil) } } } } |
                       for (@d <- dCh) {
                         match d {
                           (true, _) => {
@@ -345,11 +345,11 @@ in {
     for (depositAuth <- bufferDepositAuthCell) {
       bufferDepositAuthCell!(*depositAuth) |
       new amtCh, dCh in {
-        @issuer!("getAmountOf", *payment, *amtCh) |
+        new natCh in { @issuer!("getAmountOf", *payment, *natCh) | for (@raw <- natCh) { match raw { (true, (aBrand, value)) => { match (aBrand == brand, value) { (true, Int) => { if (value >= 0) { amtCh!((true, value)) } else { amtCh!(Nil) } } _ => { amtCh!(Nil) } } } (false, reason) => { amtCh!((false, reason)) } _ => { amtCh!(Nil) } } } } |
         for (@a <- amtCh) {
           match a {
             (true, amount) => {
-              @bufferPurse!("deposit", *payment, *dCh) |
+              new natCh in { @bufferPurse!("deposit", *payment, *natCh) | for (@raw <- natCh) { match raw { (true, (aBrand, value)) => { match (aBrand == brand, value) { (true, Int) => { if (value >= 0) { dCh!((true, value)) } else { dCh!(Nil) } } _ => { dCh!(Nil) } } } (false, reason) => { dCh!((false, reason)) } _ => { dCh!(Nil) } } } } |
               for (@d <- dCh) {
                 match d {
                   (true, _) => {
@@ -402,9 +402,40 @@ in {
                           (false, "no shares", returned) => {
                             // The pool gained no shares; put the interest
                             // back in the buffer purse and leave surplus.
-                            @bufferPurse!("deposit", returned, *backCh) |
-                            for (@_ <- backCh) {
-                              ret2!((true, 0, s.get("surplus")))
+                            new retAmtCh in {
+                              @issuer!("getAmountOf", returned, *retAmtCh) |
+                              for (@returnedAmt <- retAmtCh) {
+                                match returnedAmt {
+                                  (true, (returnedBrand, returnedValue)) => {
+                                    if (returnedBrand == brand && returnedValue == move) {
+                                      new natCh in {
+                                        @bufferPurse!("deposit", returned, *natCh) |
+                                        for (@raw <- natCh) {
+                                          match raw {
+                                            (true, (aBrand, value)) => {
+                                              match (aBrand == brand, value) {
+                                                (true, Int) => {
+                                                  if (value >= 0) { backCh!((true, value)) }
+                                                  else { backCh!(Nil) }
+                                                }
+                                                _ => { backCh!(Nil) }
+                                              }
+                                            }
+                                            _ => { backCh!(Nil) }
+                                          }
+                                        }
+                                      } |
+                                      for (@back <- backCh) {
+                                        match back {
+                                          (true, _) => { ret2!((true, 0, s.get("surplus"))) }
+                                          _ => { ret2!(1 / 0) }
+                                        }
+                                      }
+                                    } else { ret2!(1 / 0) }
+                                  }
+                                  _ => { ret2!(1 / 0) }
+                                }
+                              }
                             }
                           }
                           _ => { ret2!(1 / 0) }

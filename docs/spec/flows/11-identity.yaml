@@ -180,6 +180,7 @@ components:
     source: {file: contracts/src/deploy/v3/09_identity.rho, line: 187}
     guards:
     - {id: purse, expr: 'purses[assetId] != Nil', refusal: {reason: no purse, phase: pre}}
+    - {id: branded_nat, expr: expected brand and nonnegative Int, refusal: {reason: invalid branded amount, phase: pre}}
     effects:
     - {target: reply, formula: purse.balance}
     access:
@@ -187,6 +188,7 @@ components:
     nested_calls: []
     refusals:
     - {reason: no purse, phase: pre, reposts: false, fail: false}
+    - {reason: invalid branded amount, phase: pre, reposts: false, fail: false}
     invariants:
     - S7
     status: verified

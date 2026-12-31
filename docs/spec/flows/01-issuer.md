@@ -25,7 +25,7 @@ stateDiagram-v2
 | `Stablecoin@"brand"` | `issuer.Stablecoin.brand` | read | — | — | — | — | — | verified | contracts/src/deploy/v3/31_issuer.rho:92 |
 | `Stablecoin@"issuer"` | `issuer.Stablecoin.issuer` | read | — | — | — | — | — | verified | contracts/src/deploy/v3/31_issuer.rho:96 |
 | `Stablecoin@"supply"` | `issuer.Stablecoin.supply` | read | — | — | peek issuerState (arm) | — | — | verified | contracts/src/deploy/v3/31_issuer.rho:100 |
-| `Stablecoin@"amountOf"` | `issuer.Stablecoin.amountOf` | read | — | — | — | — | — | verified | contracts/src/deploy/v3/31_issuer.rho:104 |
+| `Stablecoin@"amountOf"` | `issuer.Stablecoin.amountOf` | read | expected brand and nonnegative Int → invalid branded amount | — | — | invalid branded amount (pre) | — | verified | contracts/src/deploy/v3/31_issuer.rho:104 |
 | `Stablecoin@"info"` | `issuer.Stablecoin.info` | read | — | — | peek issuerState (arm) | — | — | verified | contracts/src/deploy/v3/31_issuer.rho:108 |
 | `Stablecoin@"attest"` | `issuer.Stablecoin.attest` | read | — | reply = (true, {currency, paramsHash, sponsor, kind}) | — | — | — | verified | contracts/src/deploy/v3/31_issuer.rho:120 |
 
@@ -42,7 +42,7 @@ stateDiagram-v2
 
 | arm | transition | kind | guards | effects | access | refusals | invariants | status | source |
 |---|---|---|---|---|---|---|---|---|---|
-| `CollateralCustody@"balance"` | `issuer.CollateralCustody.balance` | read | — | reply = custody.rev | — | — | — | verified | contracts/src/deploy/v3/31_issuer.rho:129 |
+| `CollateralCustody@"balance"` | `issuer.CollateralCustody.balance` | read | expected brand and nonnegative Int → invalid branded amount | reply = custody.rev | — | invalid branded amount (pre) | — | verified | contracts/src/deploy/v3/31_issuer.rho:129 |
 | `CollateralCustody@"attest"` | `issuer.CollateralCustody.attest` | read | — | reply = (true, {currency, paramsHash, sponsor, kind}) | — | — | — | verified | contracts/src/deploy/v3/31_issuer.rho:133 |
 
 ### AuthLedger

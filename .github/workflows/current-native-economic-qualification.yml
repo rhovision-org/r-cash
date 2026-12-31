@@ -1,0 +1,131 @@
+name: current-native-economic-qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/current-native-economic-qualification.yml'
+      - 'contracts/**'
+      - 'crates/rcash-sdk/src/v4.rs'
+      - 'harness/**'
+      - 'tools/deploy.py'
+permissions:
+  contents: read
+  actions: read
+env:
+  CURRENT_NODE: 54bcb4c041f63dd7fbd5042de56acbf610bf3f8d
+jobs:
+  current-native-economic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - name: Build client and regenerate contracts
+        run: |
+          set -euo pipefail
+          make venv
+          cargo +1.95.0 build --locked -p rcash-cli
+          python tools/build_contracts.py
+          git diff --exit-code -- contracts/build
+      - name: Obtain exact verified Rholo artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          artifact=18322534076
+          gh api "repos/rhovision-org/rholo/actions/artifacts/$artifact" > "$RUNNER_TEMP/rnode-metadata.json"
+          jq -e --arg sha "$CURRENT_NODE" '
+            .id == 18322534076 and .expired == false and
+            .workflow_run.id == 52948810041 and .workflow_run.head_sha == $sha and
+            .digest == "sha256:e1331be6bdf55d445f8edcd244b11ba973da40b071751b05a334c65a648c19e4"
+          ' "$RUNNER_TEMP/rnode-metadata.json" > /dev/null
+          gh api "repos/rhovision-org/rholo/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/rnode.zip"
+          echo "e1331be6bdf55d445f8edcd244b11ba973da40b071751b05a334c65a648c19e4  $RUNNER_TEMP/rnode.zip" | sha256sum -c -
+          python - <<'PY'
+          import os, zipfile
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(root / "rnode.zip") as archive:
+              assert set(archive.namelist()) == {"rnode", "rnode.sha256"}
+              archive.extractall(root / "verified-rnode")
+          PY
+          cd "$RUNNER_TEMP/verified-rnode"
+          echo "7c11b0bc8115936120c70489d4bfc0d4f319d0c776ed5e4616335a42016e848c  rnode" | sha256sum -c -
+          grep -F 7c11b0bc8115936120c70489d4bfc0d4f319d0c776ed5e4616335a42016e848c rnode.sha256
+          chmod +x rnode
+          ./rnode --version 2>&1 | grep -F "$CURRENT_NODE"
+      - name: Qualify against disposable loopback-only node
+        run: |
+          set -euo pipefail
+          # All dependencies are prepared above. Runtime gets only an isolated network namespace
+          # with loopback enabled, so even a mistaken client route cannot touch a shared network.
+          script="$RUNNER_TEMP/qualify-local-rail.sh"
+          cat > "$script" <<'SH'
+          set -euo pipefail
+          cd "$1"
+          rnode="$2"
+          export RCASH_NET=devnet RCASH_REMOTE=1 RCASH_NODE=http://127.0.0.1:40403 RCASH_SHARD=/root
+          export RCASH_DEPLOY_TIMEOUT=120 RCASH_FINALITY_TIMEOUT=120
+          unset RCASH_SIGNING RCASH_GENESIS RCASH_NETWORK_ID
+          export RCASH_REQUIRE_VERIFIED_RECEIPT=1
+          test "$(ip -o link show | wc -l)" -eq 1
+          test -z "$(ip route show default)"
+          test ! -e .devnet
+          umask 077
+          mkdir -p .devnet/genesis
+          .venv/bin/python tools/keygen.py --out .devnet/keys.json --count 22
+          # Public throwaway devnet-only deployer already defined by the R-Cash keygen.
+          .venv/bin/python - <<'PY'
+          from pathlib import Path
+          import json
+          from tools.keygen import DEPLOYER_KEY, DEPLOYER_ADDR, public_key
+          genesis = Path(".devnet/genesis")
+          (genesis / "validator.key").write_text(DEPLOYER_KEY + "\n")
+          (genesis / "bonds.txt").write_text(public_key(DEPLOYER_KEY).hex() + " 100\n")
+          keys = json.loads(Path(".devnet/keys.json").read_text())
+          assert all(f"key{i}" in keys for i in range(12, 23))
+          assert keys["deployer"]["address"] == DEPLOYER_ADDR
+          (genesis / "wallets.txt").write_text("".join(k["address"] + ",1000000000000\n" for k in keys.values()))
+          PY
+          "$rnode" run -s --dev-mode --autopropose --no-upnp --host 127.0.0.1 --api-host 127.0.0.1 --api-port-admin-http 40405             --data-dir "$PWD/.devnet/node"             --bonds-file "$PWD/.devnet/genesis/bonds.txt"             --wallets-file "$PWD/.devnet/genesis/wallets.txt"             --validator-private-key-path "$PWD/.devnet/genesis/validator.key"             --deployer-private-key "$(cat .devnet/genesis/validator.key)" > .devnet/node.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do
+            kill -0 "$pid"
+            if curl -fsS "$RCASH_NODE/api/blocks/0/0" | jq -e 'any(.[]; .blockNumber == 0 and (.blockHash | length) == 64)' >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS "$RCASH_NODE/api/blocks/0/0" | jq -e 'any(.[]; .blockNumber == 0 and (.blockHash | length) == 64)'
+          export RCASH_GENESIS=$(curl -fsS "$RCASH_NODE/api/blocks/0/0" | jq -er 'map(select(.blockNumber == 0))[0].blockHash')
+          export RCASH_NETWORK_ID=$(curl -fsS "$RCASH_NODE/api/v1/status" | jq -er 'select(.shardId == "/root") | .networkId | select(length > 0)')
+          .venv/bin/python harness/install_testnet.py --node "$RCASH_NODE" --keys .devnet/keys.json             --admin-keys .devnet/keys.json --ops .devnet/ops --state .devnet/v3-install.json             --manifest deployments/devnet-v4.json --min-lock-blocks 10 --fresh
+          jq -e '.steps | .["51_lock"] as $lock | .["51_pool"] as $pool |
+            ($lock.deploy_id | type == "string" and length > 0) and
+            ($pool.deploy_id | type == "string" and length > 0) and
+            ($lock.block | type == "string" and length == 64) and
+            ($pool.block | type == "string" and length == 64) and
+            ($lock.uris | length > 0 and all(.[]; type == "string" and startswith("rho:id:"))) and
+            ($pool.uris | length > 0 and all(.[]; type == "string" and startswith("rho:id:")))' .devnet/v3-install.json
+          jq '.steps | {lock: .["51_lock"], pool: .["51_pool"]}' .devnet/v3-install.json
+          # Preserve original acceptance suites; execution is synthetic and network-isolated.
+          # Invoke the actual changed SDK path, twice on the same fresh account.
+          sdk=(target/debug/rcash --no-hostlist --node "$RCASH_NODE" --shard-id /root --genesis-hash "$RCASH_GENESIS" --network-id "$RCASH_NETWORK_ID" --keys .devnet/keys.json --key key22 --v4-manifest deployments/devnet-v4.json --json)
+          "${sdk[@]}" v4 fund-rev 0.001 | jq -e '.asset == "REV" and .baseUnits == 100000'
+          "${sdk[@]}" v4 fund-rev 0.001 | jq -e '.asset == "REV" and .baseUnits == 200000'
+          "${sdk[@]}" v4 balance REV | jq -e '.asset == "REV" and .baseUnits == 200000'
+          make unit-v3 unit-feed unit-hub unit-stablecoin unit-interest unit-liquidation unit-savings unit-psm unit-timelock unit-accounts unit-transfer unit-transfer-memo unit-market
+          SH
+          chmod 700 "$script"
+          sudo unshare --net -- bash -ceu '
+            ip link set lo up
+            exec runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME="$2"               bash "$3" "$4" "$5"
+          ' bash "$(id -un)" "$HOME" "$script" "$PWD" "$RUNNER_TEMP/verified-rnode/rnode"

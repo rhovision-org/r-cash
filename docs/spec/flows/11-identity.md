@@ -56,7 +56,7 @@ stateDiagram-v2
 | `PurseStore@"ensure"` | `identity.PurseStore.ensure` | mutate | AssetResolver.issuer(assetId) ok → no purse | purses[assetId] = existing or {purse: makeEmptyPurse(issuer), brand: brand}<br>rev = rev + 1 | peek purseState (arm)<br>consume purseState (arm)<br>post purseState (arm) | — | S7 | verified | contracts/src/deploy/v3/09_identity.rho:89 |
 | `PurseStore@"deposit"` | `identity.PurseStore.deposit` | read | purses[assetId] != Nil → no purse<br>purse.deposit ok → deposit | purse.balance = balance + amount | peek purseState (arm) | no purse (pre) | S7 | verified | contracts/src/deploy/v3/09_identity.rho:136 |
 | `PurseStore@"withdraw"` | `identity.PurseStore.withdraw` | read | amount > 0 → amount<br>purses[assetId] != Nil → no purse<br>purse.withdraw ok → payment | purse.balance = balance - amount<br>caller = payment amount | peek purseState (arm) | amount (pre)<br>no purse (pre) | S7 | verified | contracts/src/deploy/v3/09_identity.rho:159 |
-| `PurseStore@"balance"` | `identity.PurseStore.balance` | read | purses[assetId] != Nil → no purse | reply = purse.balance | peek purseState (arm) | no purse (pre) | S7 | verified | contracts/src/deploy/v3/09_identity.rho:187 |
+| `PurseStore@"balance"` | `identity.PurseStore.balance` | read | purses[assetId] != Nil → no purse<br>expected brand and nonnegative Int → invalid branded amount | reply = purse.balance | peek purseState (arm) | no purse (pre)<br>invalid branded amount (pre) | S7 | verified | contracts/src/deploy/v3/09_identity.rho:187 |
 | `PurseStore@"facet"` | `identity.PurseStore.facet` | read | purses[assetId] != Nil → no purse | reply = purse.depositFacet | peek purseState (arm) | no purse (pre) | S7 | verified | contracts/src/deploy/v3/09_identity.rho:210 |
 
 ### account

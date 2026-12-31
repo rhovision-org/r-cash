@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -154,8 +155,16 @@ def main() -> int:
     check("borrower debt", debt, MINT)
 
     start = node.height()
-    while node.height() < start + 12:
-        time.sleep(1)
+    if os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") == "1":
+        for _ in range(24):
+            if node.height() >= start + 12:
+                break
+            node.tick()
+        if node.height() < start + 12:
+            raise AssertionError("verified local ticks did not advance height")
+    else:
+        while node.height() < start + 12:
+            time.sleep(1)
 
     supply_before = one(call(entry["stablecoinUri"], "Stablecoin",
                              'Stablecoin!("supply", *r) | for (@x <- r) { deployId!(x) }'),
@@ -167,6 +176,7 @@ def main() -> int:
         "__AMOUNT__": str(REPAY),
         "__ASSET__": "V4T",
     })
+    buffer_before = buffer_info(deployer, buffer)
     summary = one(repay, borrower["secret"])[0]
     check("repay interest paid", summary["interestPaid"] > 0, True)
     check("repay principal paid", summary["principalPaid"] > 0, True)
@@ -182,6 +192,12 @@ def main() -> int:
     buf = buffer_info(deployer, buffer)
     check("buffer kept the retained share", buf["surplus"] > 0, True)
     check("sin remains zero without bad debt", buf["sin"], 0)
+    if os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") == "1":
+        distributable = buffer_before["surplus"] + summary["interestPaid"] - summary["cancelled"]
+        moved = distributable * buffer_before["savingsShareBps"] // 10000
+        check("actual interest distribution matches prior retained surplus", summary["savingsPaid"], moved)
+        check("savings custody increase equals actual distribution", after["totalAssets"] - before["totalAssets"], moved)
+        check("buffer conservation across distribution", buf["surplus"], distributable - moved)
 
     withdraw = render("stablecoin_savings_withdraw", {
         "__ROOT_URI__": root,
