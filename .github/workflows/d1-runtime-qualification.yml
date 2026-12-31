@@ -1,0 +1,143 @@
+name: d1-runtime-qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/d1-runtime-qualification.yml'
+      - 'crates/rcash-sdk/tests/d1_matrix.rs'
+      - 'crates/rcash-chain/**'
+      - 'crates/rcash-sdk/src/**'
+      - 'Cargo.lock'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  isolated-domain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - node: 9c108dc299905992e50d0410cd645ef9009185f5
+            run: 51781733163
+            artifact: 17847661172
+            zip: cf53e922ebfcc6525d76413ba463693a60bdf55d239de1da33488c21f3df7812
+            binary: 2cafbcd5760ef6ffc97051e26d7d5ef4035e22c4b2436630b1610a63e97d69c2
+          - node: 54bcb4c041f63dd7fbd5042de56acbf610bf3f8d
+            run: 52948810041
+            artifact: 18322534076
+            zip: e1331be6bdf55d445f8edcd244b11ba973da40b071751b05a334c65a648c19e4
+            binary: 7c11b0bc8115936120c70489d4bfc0d4f319d0c776ed5e4616335a42016e848c
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+      - name: Build exact test binary and fixture tooling
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          make venv
+          cargo test --locked -p rcash-sdk --test d1_matrix --no-run --message-format=json > "$RUNNER_TEMP/test-build.json"
+          jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "d1_matrix" and .executable != null) | .executable] | if length == 1 then .[0] else error("test executable not unique") end' "$RUNNER_TEMP/test-build.json" > "$RUNNER_TEMP/d1-test-path"
+      - name: Verify archived node provenance and binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE: ${{ matrix.node }}
+          RUN: ${{ matrix.run }}
+          ARTIFACT: ${{ matrix.artifact }}
+          ZIP: ${{ matrix.zip }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          set -euo pipefail
+          gh api "repos/rhovision-org/rholo/actions/artifacts/$ARTIFACT" > "$RUNNER_TEMP/rnode-metadata.json"
+          jq -e --arg sha "$NODE" --arg digest "sha256:$ZIP" --argjson id "$ARTIFACT" --argjson run "$RUN" '
+            .id == $id and .expired == false and .workflow_run.id == $run and
+            .workflow_run.head_sha == $sha and .digest == $digest
+          ' "$RUNNER_TEMP/rnode-metadata.json"
+          gh api "repos/rhovision-org/rholo/actions/artifacts/$ARTIFACT/zip" > "$RUNNER_TEMP/rnode.zip"
+          echo "$ZIP  $RUNNER_TEMP/rnode.zip" | sha256sum -c -
+          python - <<'PY'
+          import os, zipfile
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(root / "rnode.zip") as archive:
+              assert set(archive.namelist()) == {"rnode", "rnode.sha256"}
+              archive.extractall(root / "verified-rnode")
+          PY
+          cd "$RUNNER_TEMP/verified-rnode"
+          echo "$BINARY  rnode" | sha256sum -c -
+          grep -Fx "$BINARY  rnode" rnode.sha256
+          chmod +x rnode
+      - name: Test exact node in a disposable loopback-only namespace
+        env:
+          NODE: ${{ matrix.node }}
+          BINARY: ${{ matrix.binary }}
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          script="$RUNNER_TEMP/qualify-local-d1.sh"
+          cat > "$script" <<'SH'
+          set -euo pipefail
+          cd "$1"
+          rnode="$2"
+          test_binary="$3"
+          export RCASH_D1_NODE_COMMIT="$4" RCASH_D1_NODE_DIGEST="$5" RCASH_D1_SDK_COMMIT="$6"
+          export RCASH_D1_NODE_URL=http://127.0.0.1:40403
+          test -z "$(ip route show default)"
+          test "$(ip -brief link show | wc -l)" = 1
+          "$rnode" --version 2>&1 | grep -F "$RCASH_D1_NODE_COMMIT"
+          test ! -e .devnet
+          umask 077
+          mkdir -p .devnet/genesis
+          # Existing public throwaway key and synthetic genesis; never any shared assets.
+          .venv/bin/python - <<'PY'
+          from pathlib import Path
+          from tools.keygen import DEPLOYER_KEY, DEPLOYER_ADDR, public_key
+          genesis = Path(".devnet/genesis")
+          (genesis / "validator.key").write_text(DEPLOYER_KEY + "\n")
+          (genesis / "bonds.txt").write_text(public_key(DEPLOYER_KEY).hex() + " 100\n")
+          (genesis / "wallets.txt").write_text(DEPLOYER_ADDR + ",1000000000000\n")
+          PY
+          export RCASH_D1_KEY="$(cat .devnet/genesis/validator.key)"
+          "$rnode" run -s --dev-mode --autopropose --no-upnp --host 127.0.0.1 --api-host 127.0.0.1 \
+            --data-dir "$PWD/.devnet/node" --bonds-file "$PWD/.devnet/genesis/bonds.txt" \
+            --wallets-file "$PWD/.devnet/genesis/wallets.txt" \
+            --validator-private-key-path "$PWD/.devnet/genesis/validator.key" \
+            --deployer-private-key "$RCASH_D1_KEY" > .devnet/node.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do
+            kill -0 "$pid"
+            if curl -fsS "$RCASH_D1_NODE_URL/api/blocks/0/0" | jq -e 'any(.[]; .blockNumber == 0 and (.blockHash | length) == 64)' >/dev/null; then break; fi
+            sleep 2
+          done
+          export RCASH_D1_GENESIS="$(curl -fsS "$RCASH_D1_NODE_URL/api/blocks/0/0" | jq -er '[.[] | select(.blockNumber == 0 and (.blockHash | test("^[0-9a-fA-F]{64}$"))) | .blockHash] | unique | if length == 1 then .[0] else error("genesis not unique") end')"
+          "$test_binary" --ignored --nocapture --test-threads=1
+          SH
+          chmod 700 "$script"
+          test_binary="$(cat "$RUNNER_TEMP/d1-test-path")"
+          test -x "$test_binary"
+          sudo unshare --net -- bash -ceu '
+            ip link set lo up
+            exec runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME="$2" \
+              bash "$3" "$4" "$5" "$6" "$7" "$8" "$9"
+          ' bash "$(id -un)" "$HOME" "$script" "$PWD" "$RUNNER_TEMP/verified-rnode/rnode" "$test_binary" "$NODE" "$BINARY" "$CANDIDATE"
+      - name: Retain synthetic node log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: d1-node-log-${{ matrix.node }}
+          path: .devnet/node.log
+          if-no-files-found: ignore
+          include-hidden-files: true
