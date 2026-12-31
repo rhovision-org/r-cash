@@ -41,6 +41,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.95.0'
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - name: Build exact test binary and fixture tooling
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha }}
@@ -48,7 +50,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
           make venv
-          cargo test --locked -p rcash-sdk --test d1_matrix --no-run --message-format=json > "$RUNNER_TEMP/test-build.json"
+          cargo +1.95.0 test --locked -p rcash-sdk --test d1_matrix --no-run --message-format=json > "$RUNNER_TEMP/test-build.json"
           jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "d1_matrix" and .executable != null) | .executable] | if length == 1 then .[0] else error("test executable not unique") end' "$RUNNER_TEMP/test-build.json" > "$RUNNER_TEMP/d1-test-path"
       - name: Verify archived node provenance and binary
         env:
