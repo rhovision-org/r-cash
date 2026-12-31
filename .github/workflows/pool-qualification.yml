@@ -1,0 +1,237 @@
+name: pool-parser-qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pool-qualification.yml'
+      - 'contracts/**'
+      - 'tools/build_contracts.py'
+      - 'tools/minify_rho.py'
+      - 'harness/install_testnet.py'
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  OLD_RCASH: 49b441dea4f5561992387ed670ab263fcd5dd164
+  FIX_RCASH: 605a33ce66186dabbeda6d2cc77d9e6db57c7756
+  CURRENT_NODE: 54bcb4c041f63dd7fbd5042de56acbf610bf3f8d
+
+jobs:
+  parser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node:
+          - e2d073dcd02f1e560ccb84749937138a1e184b0b
+          - 54bcb4c041f63dd7fbd5042de56acbf610bf3f8d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 49b441dea4f5561992387ed670ab263fcd5dd164
+          path: .qualification/old
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 605a33ce66186dabbeda6d2cc77d9e6db57c7756
+          path: .qualification/fixed
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: rhovision-org/rholo
+          ref: ${{ matrix.node }}
+          path: .qualification/node
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - name: Render exact old, corrected, and candidate pool terms
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+          PARSER_SHA: ${{ matrix.node }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git -C .qualification/old rev-parse HEAD)" = "$OLD_RCASH"
+          test "$(git -C .qualification/fixed rev-parse HEAD)" = "$FIX_RCASH"
+          test "$(git -C .qualification/node rev-parse HEAD)" = "$PARSER_SHA"
+          export QUALIFICATION_TERMS="$RUNNER_TEMP/pool-terms"
+          mkdir "$QUALIFICATION_TERMS"
+          for label in old fixed candidate; do
+            src="$PWD/.qualification/$label"
+            if [ "$label" = candidate ]; then src="$PWD"; fi
+            (cd "$src" && python tools/build_contracts.py && git diff --exit-code -- contracts/build)
+            PYTHONPATH="$src/tools" python - "$src" "$label" <<'PY'
+          import os, re, sys
+          from pathlib import Path
+          from minify_rho import minify
+          src, label = Path(sys.argv[1]), sys.argv[2]
+          out = Path(os.environ["QUALIFICATION_TERMS"])
+          for term in ("51_pool", "51_lock"):
+              file = src / "contracts/build/deploy/v3" / (term + ".rho")
+              if label == "old" and term == "51_lock":
+                  assert not file.exists(), "old pool was not monolithic"
+                  continue
+              rendered = file.read_text()
+              # Fixed-length synthetic URI literals, not addresses of real contracts.
+              rendered = rendered.replace("__ROOT_URI__", "rho:id:" + "a" * 52)
+              rendered = rendered.replace("__ASSET_RESOLVER_URI__", "rho:id:" + "b" * 52)
+              assert not re.search(r"__[A-Z_]+__", rendered), file
+              path = out / f"{label}-{term}.rho"
+              path.write_text(minify(rendered))
+          PY
+          done
+          sha256sum "$QUALIFICATION_TERMS"/*
+      - name: Test the real source-pinned parser (no node or deployment)
+        env:
+          PARSER_SHA: ${{ matrix.node }}
+          QUALIFICATION_TERMS: ${{ runner.temp }}/pool-terms
+          RUSTC_BOOTSTRAP: '1'
+        working-directory: .qualification/node
+        run: |
+          set -euo pipefail
+          cat > rholang/tests/rcash_pool_qualification.rs <<'RS'
+          use rchain_rholang::parser::parse;
+          use std::{env, fs, path::PathBuf};
+
+          #[test]
+          fn pool_parser_qualification() {
+              let dir = PathBuf::from(env::var("QUALIFICATION_TERMS").unwrap());
+              let parser = env::var("PARSER_SHA").unwrap();
+              assert!(parse("Nil").is_ok());
+              let overdeep = format!("{}Nil", "new x in ".repeat(138));
+              let err = parse(&overdeep).unwrap_err().to_string();
+              assert!(err.contains("parse depth exceeded"), "{err}");
+              let old = fs::read_to_string(dir.join("old-51_pool.rho")).unwrap();
+              let result = parse(&old);
+              println!("old-pool on {parser}: {}", match &result {
+                  Ok(_) => "accepted".to_string(),
+                  Err(e) => e.to_string(),
+              });
+              // Historical oracle: failure must be the real depth guard, not an arbitrary error.
+              if parser == "e2d073dcd02f1e560ccb84749937138a1e184b0b" {
+                  let err = result.unwrap_err().to_string();
+                  assert!(err.contains("parse depth exceeded"), "{err}");
+              }
+              for label in ["fixed", "candidate"] {
+                  for term in ["51_lock", "51_pool"] {
+                      let file = dir.join(format!("{label}-{term}.rho"));
+                      let text = fs::read_to_string(&file).unwrap();
+                      parse(&text).unwrap_or_else(|error| panic!("parser {parser} refused {file:?}: {error}"));
+                      println!("accepted {file:?}");
+                  }
+              }
+          }
+          RS
+          cargo test --locked -p rchain-rholang --test rcash_pool_qualification -- --nocapture
+
+  isolated-install:
+    needs: parser
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+      - name: Build client and regenerate contracts
+        run: |
+          set -euo pipefail
+          make venv
+          cargo build --locked -p rcash-cli
+          python tools/build_contracts.py
+          git diff --exit-code -- contracts/build
+      - name: Obtain exact verified Rholo artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          artifact=18322534076
+          gh api "repos/rhovision-org/rholo/actions/artifacts/$artifact" > "$RUNNER_TEMP/rnode-metadata.json"
+          jq -e --arg sha "$CURRENT_NODE" '
+            .id == 18322534076 and .expired == false and
+            .workflow_run.id == 52948810041 and .workflow_run.head_sha == $sha and
+            .digest == "sha256:e1331be6bdf55d445f8edcd244b11ba973da40b071751b05a334c65a648c19e4"
+          ' "$RUNNER_TEMP/rnode-metadata.json" > /dev/null
+          gh api "repos/rhovision-org/rholo/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/rnode.zip"
+          echo "e1331be6bdf55d445f8edcd244b11ba973da40b071751b05a334c65a648c19e4  $RUNNER_TEMP/rnode.zip" | sha256sum -c -
+          python - <<'PY'
+          import os, zipfile
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(root / "rnode.zip") as archive:
+              assert set(archive.namelist()) == {"rnode", "rnode.sha256"}
+              archive.extractall(root / "verified-rnode")
+          PY
+          cd "$RUNNER_TEMP/verified-rnode"
+          echo "7c11b0bc8115936120c70489d4bfc0d4f319d0c776ed5e4616335a42016e848c  rnode" | sha256sum -c -
+          grep -F 7c11b0bc8115936120c70489d4bfc0d4f319d0c776ed5e4616335a42016e848c rnode.sha256
+          chmod +x rnode
+          ./rnode --version 2>&1 | grep -F "$CURRENT_NODE"
+      - name: Install against disposable loopback-only node
+        run: |
+          set -euo pipefail
+          # All dependencies are prepared above. Runtime gets only an isolated network namespace
+          # with loopback enabled, so even a mistaken client route cannot touch a shared network.
+          script="$RUNNER_TEMP/qualify-local-pool.sh"
+          cat > "$script" <<'SH'
+          set -euo pipefail
+          cd "$1"
+          rnode="$2"
+          export RCASH_NET=devnet RCASH_REMOTE=1 RCASH_NODE=http://127.0.0.1:40403 RCASH_SHARD=/root
+          export RCASH_DEPLOY_TIMEOUT=120 RCASH_FINALITY_TIMEOUT=120
+          unset RCASH_SIGNING RCASH_GENESIS RCASH_NETWORK_ID
+          test -z "$(ip route show default)"
+          test ! -e .devnet
+          umask 077
+          mkdir -p .devnet/genesis
+          # Public throwaway devnet-only deployer already defined by the R-Cash keygen.
+          .venv/bin/python - <<'PY'
+          from pathlib import Path
+          from tools.keygen import DEPLOYER_KEY, DEPLOYER_ADDR, public_key
+          genesis = Path(".devnet/genesis")
+          (genesis / "validator.key").write_text(DEPLOYER_KEY + "\n")
+          (genesis / "bonds.txt").write_text(public_key(DEPLOYER_KEY).hex() + " 100\n")
+          (genesis / "wallets.txt").write_text(DEPLOYER_ADDR + ",1000000000000\n")
+          PY
+          "$rnode" run -s --dev-mode --autopropose --no-upnp --host 127.0.0.1 --api-host 127.0.0.1             --data-dir "$PWD/.devnet/node"             --bonds-file "$PWD/.devnet/genesis/bonds.txt"             --wallets-file "$PWD/.devnet/genesis/wallets.txt"             --validator-private-key-path "$PWD/.devnet/genesis/validator.key"             --deployer-private-key "$(cat .devnet/genesis/validator.key)" > .devnet/node.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do
+            kill -0 "$pid"
+            if curl -fsS "$RCASH_NODE/api/blocks/0/0" | jq -e 'any(.[]; .blockNumber == 0 and (.blockHash | length) == 64)' >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS "$RCASH_NODE/api/blocks/0/0" | jq -e 'any(.[]; .blockNumber == 0 and (.blockHash | length) == 64)'
+          .venv/bin/python tools/keygen.py --out .devnet/keys.json --faucet --http "$RCASH_NODE"
+          .venv/bin/python harness/install_testnet.py --node "$RCASH_NODE" --keys .devnet/keys.json             --admin-keys .devnet/keys.json --ops .devnet/ops --state .devnet/v3-install.json             --manifest deployments/devnet-v4.json --min-lock-blocks 10 --fresh
+          jq -e '.steps | .["51_lock"] as $lock | .["51_pool"] as $pool |
+            ($lock.deploy_id | type == "string" and length > 0) and
+            ($pool.deploy_id | type == "string" and length > 0) and
+            ($lock.block | type == "string" and length == 64) and
+            ($pool.block | type == "string" and length == 64) and
+            ($lock.uris | length > 0 and all(.[]; type == "string" and startswith("rho:id:"))) and
+            ($pool.uris | length > 0 and all(.[]; type == "string" and startswith("rho:id:")))' .devnet/v3-install.json
+          jq '.steps | {lock: .["51_lock"], pool: .["51_pool"]}' .devnet/v3-install.json
+          SH
+          chmod 700 "$script"
+          sudo unshare --net -- bash -ceu '
+            ip link set lo up
+            exec runuser -u "$1" -- env PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME="$2"               bash "$3" "$4" "$5"
+          ' bash "$(id -un)" "$HOME" "$script" "$PWD" "$RUNNER_TEMP/verified-rnode/rnode"
