@@ -200,3 +200,31 @@ What cannot be verified offline: the Rholang parse of any new pattern form and t
 message-consumption behaviour of the converted receives. The review therefore uses only
 forms already present in the corpus; the remaining list/union-pattern ideas are backlog
 items with a devnet parse smoke test as the adoption trigger.
+
+## 11. Branded Nat review for PR #17, 2026-12-31
+
+[Run 53000721435](https://github.com/rhovision-org/r-cash/actions/runs/53000721435/job/164105940786)
+rejected the identity deploy at `a756bbf` with `parse depth exceeded`. The structural
+estimate was 86, below the old limit of 96. Handling the book reply in the existing
+private `sendCommit` helper reduces the estimate to 62. The identity budget now uses
+68, the estimate for the parseable parent `b063f07`. The pinned node remains the
+authority on parser acceptance.
+
+The seven existing G-MATCH-09 entries track the added checks for the brand, type
+and value of native replies. The following figures count matches deeper than
+four levels and give the maximum control depth in parentheses.
+
+| Deploy | Before PR #17 | After the refactor |
+|---|---:|---:|
+| Identity | 41 (19) | 51 (16) |
+| Buffer and savings | 22 (14) | 38 (15) |
+| Issuer | 19 (15) | 35 (15) |
+| PSM | 38 (17) | 56 (18) |
+| Transfer | 10 (18) | 17 (18) |
+| Lock | 3 (9) | 10 (9) |
+| Pool | 17 (10) | 31 (10) |
+
+These counts remain review debt. The other changed baseline entries track identical
+source lines at new locations. The PSM now consumes both replies and rolls back if
+either lacks its success tag. The scanner treats Rholo's simple types as refutable
+patterns, so a fallback after `Int` is reachable and a lone `Int` arm is partial.

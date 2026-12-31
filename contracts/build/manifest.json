@@ -82,13 +82,13 @@
       "source_bytes": 729
     },
     "contracts/build/deploy/v3/09_identity.rho": {
-      "brace_depth": 50,
+      "brace_depth": 35,
       "contracts": 24,
-      "grammar_depth": 86,
-      "minified_bytes": 12460,
+      "grammar_depth": 62,
+      "minified_bytes": 12481,
       "operator_run": 12,
-      "sha256": "4eda7bec832151744fca12ea6f50bfa8d7608fa84514e4fcb00c133f45547e84",
-      "source_bytes": 34348
+      "sha256": "9afa0b5118ba8d3437bca545088c96b6ac4bfefacf31b0b6faca7b03147b044d",
+      "source_bytes": 31778
     },
     "contracts/build/deploy/v3/12_oracle_registry.rho": {
       "brace_depth": 25,
@@ -157,10 +157,10 @@
       "brace_depth": 34,
       "contracts": 18,
       "grammar_depth": 56,
-      "minified_bytes": 15265,
+      "minified_bytes": 15293,
       "operator_run": 9,
-      "sha256": "3c2a11daf930f490826e5a640c82d5465c788cbd47fb2a5098cddb715b694419",
-      "source_bytes": 27182
+      "sha256": "fbf3ea22d908c535f1bd5b741cdcbc7627924f9e60b3c2228685ac7b7314683a",
+      "source_bytes": 27220
     },
     "contracts/build/deploy/v3/31_vault.rho": {
       "brace_depth": 33,

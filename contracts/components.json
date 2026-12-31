@@ -12,7 +12,7 @@
     "overrides": {
       "contracts/build/deploy/v3/09_identity.rho": {
         "bytes": 16384,
-        "depth": 96,
+        "depth": 68,
         "contracts": 24
       },
       "contracts/build/deploy/v3/14_asset_resolver.rho": {

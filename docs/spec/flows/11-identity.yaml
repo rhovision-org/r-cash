@@ -45,7 +45,7 @@ components:
     transition: identity.AccountFactory.verify
     lean: Rholphin.Model.Identity.accountFactory_verify
     kind: read
-    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 622}
+    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 619}
     guards: []
     effects:
     - {target: reply, formula: '(true, proofs[ownerId] = proof)'}
@@ -62,7 +62,7 @@ components:
     transition: identity.AccountFactory.accountOf
     lean: Rholphin.Model.Identity.accountFactory_accountOf
     kind: read
-    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 631}
+    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 628}
     guards:
     - {id: exists, expr: 'accounts[ownerId] != Nil', refusal: {reason: no account, phase: pre}}
     effects:
@@ -224,7 +224,7 @@ components:
     transition: identity.account.vaultOpen
     lean: Rholphin.Model.Identity.account_vaultOpen
     kind: mutate
-    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 337}
+    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 395}
     guards:
     - {id: owner, expr: AccountGate.verify ok, refusal: {reason: not owner, phase: pre}}
     - {id: vault, expr: registry entry has vaultUri, refusal: {reason: no vault, phase: pre}}
@@ -246,7 +246,7 @@ components:
     transition: identity.account.deposit
     lean: Rholphin.Model.Identity.account_deposit
     kind: mutate
-    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 351}
+    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 409}
     guards:
     - {id: owner, expr: AccountGate.verify ok, refusal: {reason: not owner, phase: pre}}
     effects:
@@ -265,7 +265,7 @@ components:
     transition: identity.account.withdraw
     lean: Rholphin.Model.Identity.account_withdraw
     kind: mutate
-    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 365}
+    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 423}
     guards:
     - {id: owner, expr: AccountGate.verify ok, refusal: {reason: not owner, phase: pre}}
     effects:
@@ -284,7 +284,7 @@ components:
     transition: identity.account.balance
     lean: Rholphin.Model.Identity.account_balance
     kind: read
-    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 379}
+    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 437}
     guards:
     - {id: owner, expr: AccountGate.verify ok, refusal: {reason: not owner, phase: pre}}
     effects:
@@ -302,7 +302,7 @@ components:
     transition: identity.account.depositFacet
     lean: Rholphin.Model.Identity.account_depositFacet
     kind: read
-    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 395}
+    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 453}
     guards: []
     effects:
     - {target: delegate, formula: PurseStore.facet(assetId)}
@@ -318,7 +318,7 @@ components:
     transition: identity.account.sendTransfer
     lean: Rholphin.Model.Identity.account_sendTransfer
     kind: mutate
-    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 401}
+    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 459}
     guards:
     - {id: owner, expr: AccountGate.verify ok, refusal: {reason: not owner, phase: pre}}
     - {id: reserve, expr: reserveSend ok, refusal: {reason: pending, phase: pre}}
@@ -342,7 +342,7 @@ components:
     nested_calls:
     - {callee: dropReserve, protocol: H2b, takes: [accountState], puts: [accountState], post_owner: helper}
     - {callee: reserveSend, protocol: H2b, takes: [accountState], puts: [accountState], post_owner: helper}
-    - {callee: sendCommit, protocol: P0, takes: [], puts: [], post_owner: helper}
+    - {callee: sendCommit, protocol: P4, internal: true}
     - {callee: TransferBook@"send", protocol: P4, internal: true}
     - {callee: PurseStore@"deposit", protocol: P4, internal: true}
     refusals:
@@ -359,7 +359,7 @@ components:
     transition: identity.account.claimTransfer
     lean: Rholphin.Model.Identity.account_claimTransfer
     kind: mutate
-    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 540}
+    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 537}
     guards:
     - {id: owner, expr: AccountGate.verify ok, refusal: {reason: not owner, phase: pre}}
     effects:
@@ -378,7 +378,7 @@ components:
     transition: identity.account.refundTransfer
     lean: Rholphin.Model.Identity.account_refundTransfer
     kind: mutate
-    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 559}
+    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 556}
     guards:
     - {id: owner, expr: AccountGate.verify ok, refusal: {reason: not owner, phase: pre}}
     effects:
@@ -397,7 +397,7 @@ components:
     transition: identity.account.transfers
     lean: Rholphin.Model.Identity.account_transfers
     kind: read
-    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 578}
+    source: {file: contracts/src/deploy/v3/09_identity.rho, line: 575}
     guards:
     - {id: owner, expr: AccountGate.verify ok, refusal: {reason: not owner, phase: pre}}
     effects:

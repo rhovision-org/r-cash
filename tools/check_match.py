@@ -33,7 +33,10 @@ ROOT = Path(__file__).resolve().parent.parent
 CONTRACTS = ROOT / "contracts" / "src" / "deploy" / "v3"
 BASELINE = ROOT / "tools" / "match_baseline.json"
 
-KEYWORDS = {"true", "false", "Nil"}
+# Rholo parses these identifiers as type tests, so the fallback after
+# e.g. an Int arm is reachable. An ordinary identifier binds any value.
+SIMPLE_TYPES = {"Bool", "Int", "BigInt", "String", "Uri", "ByteArray"}
+KEYWORDS = {"true", "false", "Nil"} | SIMPLE_TYPES
 LITERAL_KINDS = {"literal", "int", "string", "tuple-tagged", "tuple-string", "empty-collection"}
 BINDING_KINDS = {"wildcard", "variable", "tuple-binding"}
 CLOSERS = {"(": ")", "[": "]", "{": "}"}

@@ -27,7 +27,9 @@ in {
   for (Stablecoin <- scCh) {
     Stablecoin!("issuer", *issuerCh) | Stablecoin!("brand", *stableBrandCh)
   } |
-  for (@issuerReply <- issuerCh; @(true, stableBrand) <- stableBrandCh) { match issuerReply { (true, issuer) => {
+  for (@issuerReply <- issuerCh; @brandReply <- stableBrandCh) {
+    match (issuerReply, brandReply) {
+      ((true, issuer), (true, stableBrand)) => {
     rl!(`rho:rchain:ertp`, *ertpCh) |
     for (@(_, ERTP) <- ertpCh) {
       @ERTP!("getRevIssuer", *revIssuerCh) |
