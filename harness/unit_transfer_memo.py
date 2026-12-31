@@ -66,7 +66,12 @@ def account_balance(pub: str, root: str, secret: str) -> int:
     term = render("account_balance", {
         "__ROOT_URI__": root, "__PUBKEY__": pub, "__ASSET__": "REV",
     })
-    return one(term, secret)[0][1]
+    result = one(term, secret)
+    if (not isinstance(result, list) or len(result) != 1
+            or not isinstance(result[0], tuple) or len(result[0]) != 2
+            or result[0][0] is not True or type(result[0][1]) is not int or result[0][1] < 0):
+        raise AssertionError(f"expected successful scalar account balance: {result!r}")
+    return result[0][1]
 
 
 def main() -> int:

@@ -74,7 +74,21 @@ jobs:
           # selects the full lane, which remains the default for all PRs.
           previous=7bbbef7308b8bdef11b2635384001d17f0e5e88c
           mode=full
-          if [ '${{ github.event.pull_request.number }}' = 17 ] && git merge-base --is-ancestor "$previous" HEAD; then
+          suffix_previous=fc7a64f9ee10c3b9231858118fbcc3da98b0c509
+          if [ '${{ github.event.pull_request.number }}' = 17 ] && git merge-base --is-ancestor "$suffix_previous" HEAD; then
+            changed=$(git diff --name-only "$suffix_previous" HEAD)
+            unexpected=$(printf '%s\n' "$changed" | grep -vxE '(harness/(scenarios/account_balance\.rho|unit_transfer_memo\.py)|\.github/workflows/current-native-economic-qualification\.yml)' || true)
+            if [ -n "$changed" ] && [ -z "$unexpected" ]; then
+              for tree in contracts crates tools configs spec; do
+                test "$(git rev-parse "$suffix_previous:$tree")" = "$(git rev-parse "HEAD:$tree")"
+                echo "unchanged $tree $(git rev-parse "HEAD:$tree")"
+              done
+              mode=memo-market
+              echo "Fresh memo+market suffix: earlier unchanged product witnesses $previous run 52981983904 and $suffix_previous run 52988995948. Earlier suites are not reported as rerun here."
+              printf 'Changed fixture files:\n%s\n' "$changed"
+            fi
+          fi
+          if [ "$mode" = full ] && [ '${{ github.event.pull_request.number }}' = 17 ] && git merge-base --is-ancestor "$previous" HEAD; then
             changed=$(git diff --name-only "$previous" HEAD)
             unexpected=$(printf '%s\n' "$changed" | grep -vxE '(harness/(feed_refresh|unit_liquidation|unit_market|unit_psm|unit_savings|unit_timelock)\.py|\.github/workflows/current-native-economic-qualification\.yml)' || true)
             if [ -n "$changed" ] && [ -z "$unexpected" ]; then
@@ -94,7 +108,7 @@ jobs:
           cd "$1"
           rnode="$2"
           mode="$3"
-          test "$mode" = full || test "$mode" = remaining
+          test "$mode" = full || test "$mode" = remaining || test "$mode" = memo-market
           export RCASH_NET=devnet RCASH_REMOTE=1 RCASH_NODE=http://127.0.0.1:40403 RCASH_SHARD=/root
           export RCASH_DEPLOY_TIMEOUT=120 RCASH_FINALITY_TIMEOUT=120
           unset RCASH_SIGNING RCASH_GENESIS RCASH_NETWORK_ID
@@ -147,8 +161,13 @@ jobs:
           "${sdk[@]}" v4 balance REV | jq -e '.asset == "REV" and .baseUnits == 200000'
           make unit-v3 unit-feed unit-hub
           fi
+          if [ "$mode" = memo-market ]; then
+          # Fresh independent suffix; market explicitly requires listed V4T.
+          make unit-stablecoin unit-transfer-memo unit-market
+          else
           # Stablecoin and no-shares interest remain same-state prerequisites.
           make unit-stablecoin unit-interest unit-liquidation unit-savings unit-psm unit-timelock unit-accounts unit-transfer unit-transfer-memo unit-market
+          fi
           SH
           chmod 700 "$script"
           sudo unshare --net -- bash -ceu '

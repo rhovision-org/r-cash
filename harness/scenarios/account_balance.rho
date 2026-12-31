@@ -2,7 +2,8 @@
 // Placeholders: __ROOT_URI__, __PUBKEY__, __ASSET__.
 new
   rl(`rho:registry:lookup`), rootCh, afCh, ac, oCh, balCh,
-  deployId(`rho:rchain:deployId`)
+  deployId(`rho:rchain:deployId`),
+  deployerId(`rho:rchain:deployerId`)
 in {
   rl!(`__ROOT_URI__`, *rootCh) |
   for (Root <- rootCh) {
@@ -12,7 +13,7 @@ in {
       for (AccountFactory <- ac) {
         AccountFactory!("getOrCreate", "__PUBKEY__".hexToBytes(), *oCh) |
         for (@(true, account, ownerId) <- oCh) {
-          @account!("balance", ownerId, "__ASSET__", *balCh) |
+          @account!("balance", *deployerId, "__ASSET__", *balCh) |
           for (@b <- balCh) { deployId!([b]) }
         }
       }
