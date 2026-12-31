@@ -146,6 +146,7 @@ def main() -> int:
     check("memo bound reason", refused[1], "memo")
     balance_after_refusal = account_balance(sender["public"], root, sender["secret"])
     check("refused payment returned to the purse", balance_after_refusal, balance_before)
+    check("account refusal exposes no consumed payment", refused, (False, "memo"))
 
     claim = one(render("transfer_claim",
                        {"__ROOT_URI__": root,
@@ -155,6 +156,28 @@ def main() -> int:
                 recipient["secret"])
     check("claim accepted", claim[0][0], True)
     check("recipient balance covers the claim", claim[1][1] >= AMOUNT, True)
+
+    # The same failed opId must not remain pending. Retry a business refusal
+    # with a new valid expiry, after the original claim, and recheck custody.
+    recipient_before_rejected_stipend = native_balance(recipient["public"], keys["deployer"]["secret"])
+    refused_again = one(render("transfer_send_only", {
+        "__ROOT_URI__": root,
+        "__SENDER_PUB__": sender["public"],
+        "__RECIPIENT_PUB__": recipient["public"],
+        "__AMOUNT__": str(AMOUNT),
+        "__HASH__": digest(SECRET),
+        "__EXPIRY__": str(node.height() + 100),
+        "__MEMO__": long_memo,
+        "__OP_ID__": "memo-op-2",
+        "__STIPEND__": str(STIPEND),
+    }), sender["secret"])
+    check("dropped opId can revalidate, never remains pending", refused_again, (False, "memo"))
+    check("second rejected payment restored the same balance",
+          account_balance(sender["public"], root, sender["secret"]), balance_before)
+
+    check("refused retry sends no native stipend",
+          native_balance(recipient["public"], keys["deployer"]["secret"]),
+          recipient_before_rejected_stipend)
 
     print(f"transfer {uri} with memo and opId")
     print(f"recipient native REV {recipient_native_before} -> {recipient_native_after}")

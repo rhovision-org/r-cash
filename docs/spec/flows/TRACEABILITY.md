@@ -155,8 +155,8 @@
 | `OracleFeed@"info"` | oracle | `oracle.OracleFeed.info` | `Rholphin.Model.Oracle.oracleFeed_info` | read | verified | contracts/src/deploy/v3/31_feed.rho:331 |
 | `OracleFeed@"admin"` | oracle | `oracle.OracleFeed.admin` | `Rholphin.Model.Oracle.oracleFeed_admin` | mutate | verified | contracts/src/deploy/v3/31_feed.rho:355 |
 | `AccountFactory@"getOrCreate"` | identity | `identity.AccountFactory.getOrCreate` | `Rholphin.Model.Identity.accountFactory_getOrCreate` | mutate | verified | contracts/src/deploy/v3/09_identity.rho:63 |
-| `AccountFactory@"verify"` | identity | `identity.AccountFactory.verify` | `Rholphin.Model.Identity.accountFactory_verify` | read | verified | contracts/src/deploy/v3/09_identity.rho:578 |
-| `AccountFactory@"accountOf"` | identity | `identity.AccountFactory.accountOf` | `Rholphin.Model.Identity.accountFactory_accountOf` | read | verified | contracts/src/deploy/v3/09_identity.rho:587 |
+| `AccountFactory@"verify"` | identity | `identity.AccountFactory.verify` | `Rholphin.Model.Identity.accountFactory_verify` | read | verified | contracts/src/deploy/v3/09_identity.rho:622 |
+| `AccountFactory@"accountOf"` | identity | `identity.AccountFactory.accountOf` | `Rholphin.Model.Identity.accountFactory_accountOf` | read | verified | contracts/src/deploy/v3/09_identity.rho:631 |
 | `AccountGate@"verify"` | identity | `identity.AccountGate.verify` | `Rholphin.Model.Identity.accountGate_verify` | read | verified | contracts/src/deploy/v3/09_identity.rho:76 |
 | `PurseStore@"ensure"` | identity | `identity.PurseStore.ensure` | `Rholphin.Model.Identity.purseStore_ensure` | mutate | verified | contracts/src/deploy/v3/09_identity.rho:89 |
 | `PurseStore@"deposit"` | identity | `identity.PurseStore.deposit` | `Rholphin.Model.Identity.purseStore_deposit` | read | verified | contracts/src/deploy/v3/09_identity.rho:136 |
@@ -169,9 +169,9 @@
 | `account@"balance"` | identity | `identity.account.balance` | `Rholphin.Model.Identity.account_balance` | read | verified | contracts/src/deploy/v3/09_identity.rho:379 |
 | `account@"depositFacet"` | identity | `identity.account.depositFacet` | `Rholphin.Model.Identity.account_depositFacet` | read | verified | contracts/src/deploy/v3/09_identity.rho:395 |
 | `account@"sendTransfer"` | identity | `identity.account.sendTransfer` | `Rholphin.Model.Identity.account_sendTransfer` | mutate | verified | contracts/src/deploy/v3/09_identity.rho:401 |
-| `account@"claimTransfer"` | identity | `identity.account.claimTransfer` | `Rholphin.Model.Identity.account_claimTransfer` | mutate | verified | contracts/src/deploy/v3/09_identity.rho:496 |
-| `account@"refundTransfer"` | identity | `identity.account.refundTransfer` | `Rholphin.Model.Identity.account_refundTransfer` | mutate | verified | contracts/src/deploy/v3/09_identity.rho:515 |
-| `account@"transfers"` | identity | `identity.account.transfers` | `Rholphin.Model.Identity.account_transfers` | read | verified | contracts/src/deploy/v3/09_identity.rho:534 |
+| `account@"claimTransfer"` | identity | `identity.account.claimTransfer` | `Rholphin.Model.Identity.account_claimTransfer` | mutate | verified | contracts/src/deploy/v3/09_identity.rho:540 |
+| `account@"refundTransfer"` | identity | `identity.account.refundTransfer` | `Rholphin.Model.Identity.account_refundTransfer` | mutate | verified | contracts/src/deploy/v3/09_identity.rho:559 |
+| `account@"transfers"` | identity | `identity.account.transfers` | `Rholphin.Model.Identity.account_transfers` | read | verified | contracts/src/deploy/v3/09_identity.rho:578 |
 | `Clock@"now"` | kernel | `kernel.Clock.now` | `Rholphin.Model.Kernel.clock_now` | read | verified | contracts/src/deploy/v3/01_kernel.rho:18 |
 | `Codec@"canonical"` | kernel | `kernel.Codec.canonical` | `Rholphin.Model.Kernel.codec_canonical` | read | verified | contracts/src/deploy/v3/01_kernel.rho:38 |
 | `Codec@"hash"` | kernel | `kernel.Codec.hash` | `Rholphin.Model.Kernel.codec_hash` | read | verified | contracts/src/deploy/v3/01_kernel.rho:42 |

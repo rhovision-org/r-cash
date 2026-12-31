@@ -82,7 +82,9 @@ A deploy is atomic. A failed deploy rolls back tuple space and native REV/ERTP s
 arm replies exactly once. A refusal that still holds custody of a payment MUST return it
 in the refusal tuple. Once value has moved (burn, ERTP withdraw, native transfer), a later
 refusal MUST fail the deploy (`1/0`) rather than reply `false`, so the value movement rolls
-back (invariant I15).
+back (invariant I15). The sole compensated `Account.sendTransfer` business refusal
+below is permitted only after verifying the returned original payment and restoring its
+exact quantity to the account's own purse; any failed compensation fails the deploy.
 
 State is held in one cell per component. Every mutating arm follows:
 peek → validate → effect → commit. A cell that a nested call in the same deploy can write
@@ -178,6 +180,12 @@ secretHash, expiry, memo, opId, ret)`:
 `opId` is unique per owner. An empty `opId` disables idempotency. A replay after a
 completed send returns the stored `(id, uri)` without moving funds. A replay while a send
 is in flight returns `(false, "pending", id)`. A refused send removes the reservation.
+After the account's internal withdrawal, a book validation refusal must return the
+same live payment. The account measures its expected brand and exact quantity, restores
+it to the original purse, and confirms the deposit before dropping the reservation and
+returning the original named refusal `(false, reason)`. A different, missing, malformed
+or un-restorable payment fails the deploy. The direct `TransferBook.send` payment-return
+ABI remains unchanged; the account never returns a consumed payment.
 
 The stipend is optional native REV, default 0, non-refundable if unclaimed. It is sent
 from the sender's deployer vault to the recipient's REV address in the same deploy so the

@@ -91,6 +91,18 @@ def account_withdraw := purseStore_withdraw
 def account_balance := purseStore_balance
 def account_depositFacet := purseStore_facet
 def account_sendTransfer := purseStore_withdraw
+
+/-- Arithmetic projection of a compensated refusal: when a withdrawal was
+    valid and the exact original quantity is redeposited, the selected
+    account purse has its original balance. This theorem does not establish
+    native capability identity or successful runtime restoration. -/
+theorem account_sendTransfer_refused_restores
+    (purses : List (Nat × Nat)) (asset balance amount : Nat)
+    (h : lookupNat purses asset = some balance) (hle : amount ≤ balance) :
+    purseStore_balance (purseStore_deposit (account_sendTransfer purses asset amount) asset amount) asset = some balance := by
+  simp [purseStore_balance, account_sendTransfer, purseStore_deposit, purseStore_withdraw,
+    purseStore_ensure, h, lookupNat, setNat, Nat.sub_add_cancel hle]
+
 def account_claimTransfer (t : Option Nat) : Option Nat := t
 def account_refundTransfer (t : Option Nat) : Option Nat := t
 def account_transfers (entries : List (Nat × Nat)) : List (Nat × Nat) := entries

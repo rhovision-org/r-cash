@@ -441,17 +441,61 @@ in {
                                                                       stipend, recipientPub, *ret2)
                                                                   }
                                                                   (false, why, pay) => {
-                                                                    dropReserve!(opId, *dropCh) |
-                                                                    for (@_ <- dropCh) {
-                                                                      ret2!((false, why, pay))
+                                                                    // The account withdrew this payment, not its caller.
+                                                                    // Restore its exact live value before any normal refusal.
+                                                                    match (pay == payment, why) {
+                                                                      (true, String) => {
+                                                                        new arCh, iCh, aCh, restoredCh in {
+                                                                          rl!(`__ASSET_RESOLVER_URI__`, *arCh) |
+                                                                          for (Resolver <- arCh) {
+                                                                            Resolver!("issuer", assetId, *iCh)
+                                                                          } |
+                                                                          for (@ir <- iCh) {
+                                                                            match ir {
+                                                                              (true, brand, issuer) => {
+                                                                                @issuer!("getAmountOf", pay, *aCh) |
+                                                                                for (@a <- aCh) {
+                                                                                  match a {
+                                                                                    (true, (actualBrand, value)) => {
+                                                                                      if (actualBrand == brand && value == amount) {
+                                                                                        PurseStore!("deposit", assetId, pay, *restoredCh)
+                                                                                      } else { ret2!(1 / 0) }
+                                                                                    }
+                                                                                    _ => { ret2!(1 / 0) }
+                                                                                  }
+                                                                                }
+                                                                              }
+                                                                              _ => { ret2!(1 / 0) }
+                                                                            }
+                                                                          } |
+                                                                          for (@restored <- restoredCh) {
+                                                                            match restored {
+                                                                              (true, restoredBalance) => {
+                                                                                match restoredBalance {
+                                                                                  Int => {
+                                                                                    if (restoredBalance >= amount) {
+                                                                                      dropReserve!(opId, *dropCh) |
+                                                                                      for (@d <- dropCh) {
+                                                                                        match d {
+                                                                                          (true, Nil) => { ret2!((false, why)) }
+                                                                                          _ => { ret2!(1 / 0) }
+                                                                                        }
+                                                                                      }
+                                                                                    } else { ret2!(1 / 0) }
+                                                                                  }
+                                                                                  _ => { ret2!(1 / 0) }
+                                                                                }
+                                                                              }
+                                                                              _ => { ret2!(1 / 0) }
+                                                                            }
+                                                                          }
+                                                                        }
+                                                                      }
+                                                                      _ => { ret2!(1 / 0) }
                                                                     }
                                                                   }
-                                                                  (false, why) => {
-                                                                    dropReserve!(opId, *dropCh) |
-                                                                    for (@_ <- dropCh) {
-                                                                      ret2!((false, why))
-                                                                    }
-                                                                  }
+                                                                  // A book refusal without the original payment cannot be compensated.
+                                                                  (false, _) => { ret2!(1 / 0) }
                                                                   _ => { ret2!(1 / 0) }
                                                                 }
                                                               }
