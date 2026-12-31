@@ -54,7 +54,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.95.0'
-      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - name: Install parser build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+          test -f /usr/include/google/protobuf/empty.proto
       - name: Render exact old, corrected, and candidate pool terms
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha }}
