@@ -361,10 +361,12 @@ def main() -> int:
                                   f'ListingViews!("isActive", "{MARKET_ID}", *r) | '
                                   "for (@x <- r) { deployId!(x) }"),
                              keys["deployer"]["secret"]), (True, False))
-    paused_quote = one(call(pool_uri, "FxPool",
-                            'FxPool!("quote", "b2q", 1000000, *r) | '
-                            "for (@x <- r) { deployId!(x) }"),
-                       keys["deployer"]["secret"])
+    # FxPool checks the rate before market status. The lock wait and view
+    # queries can age the pair, so prove freshness in the quote's block too.
+    paused_quote = fresh(call(pool_uri, "FxPool",
+                              'FxPool!("quote", "b2q", 1000000, *r) | '
+                              "for (@x <- r) { deployId!(x) }"),
+                         keys["deployer"]["secret"])
     check("quote refuses a paused market", paused_quote, (False, "not active"))
     check("market resumed", set_status("active", status_nonce + 1), (True, "active"))
     check("market delisted", set_status("delisted", status_nonce + 2), (True, "delisted"))
