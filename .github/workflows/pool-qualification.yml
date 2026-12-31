@@ -111,31 +111,43 @@ jobs:
 
           #[test]
           fn pool_parser_qualification() {
-              let dir = PathBuf::from(env::var("QUALIFICATION_TERMS").unwrap());
-              let parser = env::var("PARSER_SHA").unwrap();
-              assert!(parse("Nil").is_ok());
-              let overdeep = format!("{}Nil", "new x in ".repeat(138));
-              let err = parse(&overdeep).unwrap_err().to_string();
-              assert!(err.contains("parse depth exceeded"), "{err}");
-              let old = fs::read_to_string(dir.join("old-51_pool.rho")).unwrap();
-              let result = parse(&old);
-              println!("old-pool on {parser}: {}", match &result {
-                  Ok(_) => "accepted".to_string(),
-                  Err(e) => e.to_string(),
-              });
-              // Historical oracle: failure must be the real depth guard, not an arbitrary error.
-              if parser == "e2d073dcd02f1e560ccb84749937138a1e184b0b" {
-                  let err = result.unwrap_err().to_string();
-                  assert!(err.contains("parse depth exceeded"), "{err}");
-              }
-              for label in ["fixed", "candidate"] {
-                  for term in ["51_lock", "51_pool"] {
-                      let file = dir.join(format!("{label}-{term}.rho"));
-                      let text = fs::read_to_string(&file).unwrap();
-                      parse(&text).unwrap_or_else(|error| panic!("parser {parser} refused {file:?}: {error}"));
-                      println!("accepted {file:?}");
-                  }
-              }
+              // Match Rholo's documented 32 MiB production worker stack, as its
+              // own deep parser tests do. The default 2 MiB test stack is unsupported.
+              std::thread::Builder::new()
+                  .stack_size(32 * 1024 * 1024)
+                  .spawn(|| {
+                      let dir = PathBuf::from(env::var("QUALIFICATION_TERMS").unwrap());
+                      let parser = env::var("PARSER_SHA").unwrap();
+                      println!("control: Nil");
+                      assert!(parse("Nil").is_ok());
+                      println!("control: excessive nesting");
+                      let overdeep = format!("{}Nil", "new x in ".repeat(138));
+                      let err = parse(&overdeep).unwrap_err().to_string();
+                      assert!(err.contains("parse depth exceeded"), "{err}");
+                      let old = fs::read_to_string(dir.join("old-51_pool.rho")).unwrap();
+                      println!("historical pool");
+                      let result = parse(&old);
+                      println!("old-pool on {parser}: {}", match &result {
+                          Ok(_) => "accepted".to_string(),
+                          Err(e) => e.to_string(),
+                      });
+                      // Historical oracle: failure must be the real depth guard, not an arbitrary error.
+                      if parser == "e2d073dcd02f1e560ccb84749937138a1e184b0b" {
+                          let err = result.unwrap_err().to_string();
+                          assert!(err.contains("parse depth exceeded"), "{err}");
+                      }
+                      for label in ["fixed", "candidate"] {
+                          for term in ["51_lock", "51_pool"] {
+                              let file = dir.join(format!("{label}-{term}.rho"));
+                              let text = fs::read_to_string(&file).unwrap();
+                              parse(&text).unwrap_or_else(|error| panic!("parser {parser} refused {file:?}: {error}"));
+                              println!("accepted {file:?}");
+                          }
+                      }
+                  })
+                  .expect("spawn parser worker")
+                  .join()
+                  .expect("parser qualification worker");
           }
           RS
           cargo test --locked -p rchain-rholang --test rcash_pool_qualification -- --nocapture
