@@ -50,7 +50,12 @@ async fn legacy_and_wrong_genesis_refused_correct_genesis_finalized() {
         ("legacy-protobuf", key.sign_deploy_legacy(data.clone())),
         (
             "wrong-genesis",
-            key.sign_deploy(data, &DeployDomain::Chain { genesis_hash: wrong }),
+            key.sign_deploy(
+                data,
+                &DeployDomain::Chain {
+                    genesis_hash: wrong,
+                },
+            ),
         ),
     ];
     for (label, signed) in negative {
@@ -70,7 +75,9 @@ async fn legacy_and_wrong_genesis_refused_correct_genesis_finalized() {
             other => panic!("{label}: unrelated refusal {other}"),
         };
         assert!(
-            message.to_ascii_lowercase().contains("deploy signature is invalid"),
+            message
+                .to_ascii_lowercase()
+                .contains("deploy signature is invalid"),
             "{label}: wrong admission reason: {message}"
         );
         let status = node.deploy_status(&signed.deploy_id).await;
