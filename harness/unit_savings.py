@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT / "harness"))
 import netconfig  # noqa: E402
 
 import deploy as node  # noqa: E402
-from feed_refresh import feed_uri, set_price  # noqa: E402
+from feed_refresh import feed_uri, set_price, qualified_fresh_call  # noqa: E402
 from minify_rho import minify  # noqa: E402
 from unit_v3 import call, check, faucet_top_up, one  # noqa: E402
 
@@ -102,8 +102,13 @@ def main() -> int:
     currency_registry = state["currency_registry_uri"]
     deployer = keys["deployer"]["secret"]
 
-    set_price(keys, feed_uri(keys, root, registry, "REV", [5_000_000] * 3), "REV", 5_000_000)
-    set_price(keys, feed_uri(keys, root, registry, "V4T", [66_666] * 3), "V4T", 66_666)
+    rev_feed = feed_uri(keys, root, registry, "REV", [5_000_000] * 3)
+    quote_feed = feed_uri(keys, root, registry, "V4T", [66_666] * 3)
+    set_price(keys, rev_feed, "REV", 5_000_000)
+    set_price(keys, quote_feed, "V4T", 66_666)
+    def fresh(term, secret):
+        return qualified_fresh_call(keys, state["oracle_hub_uri"],
+            ((rev_feed, "REV", 5_000_000), (quote_feed, "V4T", 66_666)), term, secret)
 
     entry = one(call(currency_registry, "CurrencyRegistry",
                      'CurrencyRegistry!("currency", "V4T", *r) | '
@@ -136,7 +141,7 @@ def main() -> int:
         "__MINT__": str(MINT),
         "__ASSET__": "V4T",
     })
-    owner_id, shares = one(hold, saver["secret"])
+    owner_id, shares = fresh(hold, saver["secret"])
     check("savings first deposit shares", shares, MINT)
     before = savings_info(savings, deployer)
     check("savings assets before", before["totalAssets"], MINT)
@@ -151,7 +156,7 @@ def main() -> int:
         "__MINT__": str(MINT),
         "__ASSET__": "V4T",
     })
-    debt = one(mint, borrower["secret"])[2]
+    debt = fresh(mint, borrower["secret"])[2]
     check("borrower debt", debt, MINT)
 
     start = node.height()

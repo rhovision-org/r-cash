@@ -29,7 +29,7 @@ import netconfig  # noqa: E402
 
 import deploy as node  # noqa: E402
 import sign_payload  # noqa: E402
-from feed_refresh import feed_uri, set_price  # noqa: E402
+from feed_refresh import feed_uri, set_price, qualified_fresh_call  # noqa: E402
 from install_v3 import render  # noqa: E402
 import stablecoin_support  # noqa: E402
 from stablecoin_support import deploy_currency_system  # noqa: E402
@@ -304,13 +304,30 @@ def main() -> int:
 
     # Mint halt: a healthy vault cannot create debt while sin > surplus.
     faucet_top_up(recap["address"])
-    halt = one(render_scenario("stablecoin_mint_extra.rho", {
+    halt_term = render_scenario("stablecoin_mint_extra.rho", {
         "__ROOT_URI__": root,
         "__VAULT_URI__": vault_uri, "__CURRENCY__": CURRENCY,
         "__PUBKEY__": recap["public"],
         "__MINT__": "1000000",
         "__ASSET__": CURRENCY,
-    }), recap["secret"])
+    })
+    if os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") == "1":
+        # Actual product ordering requires fresh/risk-valid inputs before the
+        # solvency guard. Keep the deep-drop prices and exact halt assertion.
+        uncovered = buffer_info(keys, buffer_uri)
+        check("halt fixture sin exceeds surplus", uncovered["sin"] > uncovered["surplus"], True)
+        prospect = vault_view(keys, vault_uri, recap_owner)
+        rate = REV_LOW * 100_000_000 // QUOTE_PRICE
+        # The mint itself checks exact current accrued debt and MCR at the same
+        # block before it can return recapitalise; this is an additional margin check.
+        check("halt fixture prospective collateral margin",
+              prospect["collateral"] * rate // 100_000_000 * 10000 >=
+              (prospect["debt"] + 1000000) * params["mcrBps"], True)
+        halt = qualified_fresh_call(keys, state["oracle_hub_uri"],
+            ((rev_feed, "REV", REV_LOW), (quote_feed, CURRENCY, QUOTE_PRICE)),
+            halt_term, recap["secret"], params["maxOracleAge"])
+    else:
+        halt = one(halt_term, recap["secret"])
     check("mint halted on uncovered bad debt", halt[0], (False, "recapitalise"))
 
     before_buf = buffer_info(keys, buffer_uri)

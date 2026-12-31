@@ -33,7 +33,7 @@ import netconfig  # noqa: E402
 
 import deploy as node  # noqa: E402
 import sign_payload  # noqa: E402
-from feed_refresh import feed_uri, set_price  # noqa: E402
+from feed_refresh import feed_uri, set_price, qualified_fresh_call  # noqa: E402
 from minify_rho import minify  # noqa: E402
 from unit_v3 import call, check, faucet_top_up, one  # noqa: E402
 
@@ -130,8 +130,13 @@ def main() -> int:
     currency_registry = state["currency_registry_uri"]
     deployer = keys["deployer"]["secret"]
 
-    set_price(keys, feed_uri(keys, root, registry, "REV", [REV_PRICE] * 3), "REV", REV_PRICE)
-    set_price(keys, feed_uri(keys, root, registry, "V4T", [V4T_PRICE] * 3), "V4T", V4T_PRICE)
+    rev_feed = feed_uri(keys, root, registry, "REV", [REV_PRICE] * 3)
+    quote_feed = feed_uri(keys, root, registry, "V4T", [V4T_PRICE] * 3)
+    set_price(keys, rev_feed, "REV", REV_PRICE)
+    set_price(keys, quote_feed, "V4T", V4T_PRICE)
+    def fresh(term, secret):
+        return qualified_fresh_call(keys, state["oracle_hub_uri"],
+            ((rev_feed, "REV", REV_PRICE), (quote_feed, "V4T", V4T_PRICE)), term, secret)
 
     entry = one(call(currency_registry, "CurrencyRegistry",
                      'CurrencyRegistry!("currency", "V4T", *r) | '
@@ -165,7 +170,7 @@ def main() -> int:
         "__PUBKEY__": actor["public"], "__FUND__": "15000000",
         "__COLLATERAL__": "8000000", "__MINT__": str(MINT), "__MIN_REV__": "0",
     })
-    refused = one(sell_empty, actor["secret"])
+    refused = fresh(sell_empty, actor["secret"])
     check("empty buffer redemption refused", refused[0], False)
     check("empty buffer reason", refused[1], "buffer")
 
@@ -179,7 +184,7 @@ def main() -> int:
         "__ROOT_URI__": root, "__PSM_URI__": psm, "__PUBKEY__": funder["public"],
         "__REV_IN__": str(REV_IN), "__MIN_STABLE__": "0",
     })
-    stable_out, fee = one(buy, funder["secret"])
+    stable_out, fee = fresh(buy, funder["secret"])
     gross = REV_IN * RATE // 100_000_000
     check("buy gross", gross, RATE // 100)
     check("buy fee", fee, fee_ceil(gross))
@@ -200,7 +205,7 @@ def main() -> int:
         "__PUBKEY__": seller["public"], "__FUND__": "15000000",
         "__COLLATERAL__": "8000000", "__MINT__": str(MINT), "__MIN_REV__": "0",
     })
-    rev_out, fee_rev = one(sell, seller["secret"])
+    rev_out, fee_rev = fresh(sell, seller["secret"])
     gross_rev = MINT * 100_000_000 // RATE
     check("sell gross", gross_rev, fee_rev + rev_out)
     check("sell fee", fee_rev, fee_ceil(gross_rev))
