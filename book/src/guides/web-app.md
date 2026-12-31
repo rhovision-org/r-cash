@@ -29,14 +29,15 @@ Other commands:
 | `npm run test:e2e` | Build, preview and run the Playwright journey against a running devnet |
 
 The Playwright journey uses two browser wallets, the faucet, the sender's account, a
-claimable transfer and the recipient's claim. It needs a live devnet, which is why it is a
-manual workflow rather than a unit test.
+claimable transfer and the recipient's claim. The CI job builds the client before network
+isolation, installs the contracts on a disposable node, and checks the exact amount shown
+in the recipient’s REV purse. The economic suite runs on a separate node.
 
 ## Screens
 
 | Route | What it does |
 |---|---|
-| `/` | Accounts: native REV, per-asset purses, deposit REV, faucet, public key. The currency list comes from `ListingViews.currencies`; the REV balance gates signed reads |
+| `/` | Accounts: native REV and the separate REV purse, other asset purses, deposit REV, faucet, public key. The currency list comes from `ListingViews.currencies`; the REV balance gates signed reads |
 | `/receive` | Public key, REV address, open a claim link |
 | `/pay` | Send a claimable transfer: memo, generated opId journaled before submit, optional non-refundable REV stipend, finalized-height expiry, claim link |
 | `/claim/:uri/:secret` | Review and claim: status, expiry countdown, memo and stipend; the secret stays in the fragment |

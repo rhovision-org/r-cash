@@ -75,6 +75,9 @@ npm run dev        # builds the wasm module and serves http://localhost:5173
 npm run test:e2e   # Playwright journey against the running devnet
 ```
 
+Accounts shows native REV and the REV purse separately. The preferred-currency total
+includes both balances once when REV is selected and a price is available.
+
 ## Architecture
 
 - `Account` — non-custodial, per-key; owner-gated purses, vault access, transfer ops and the

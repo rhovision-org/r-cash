@@ -143,8 +143,9 @@ jobs:
         run: make tla-check TLC="java -cp $PWD/tla2tools.jar tlc2.TLC"
 
   e2e:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: echo "Run make devnet && make install, then npm --prefix web run test:e2e on a self-hosted runner."
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/current-native-economic-qualification.yml
+    with:
+      browser: true
