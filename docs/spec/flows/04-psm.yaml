@@ -28,7 +28,7 @@ components:
     transition: psm.PegStabilityModule.acceptFacet
     lean: Rholphin.Model.Psm.pegStabilityModule_acceptFacet
     kind: mutate
-    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 278}
+    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 280}
     guards:
     - {id: kind, expr: kind = "mint" or kind = "burn", refusal: {reason: action, phase: pre}}
     - {id: write_once, expr: 'not psmFacetState[kind]', refusal: {reason: duplicate, phase: pre}}
@@ -52,7 +52,7 @@ components:
     transition: psm.PegStabilityModule.fundRev
     lean: Rholphin.Model.Psm.pegStabilityModule_fundRev
     kind: read
-    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 307}
+    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 309}
     guards:
     - {id: payment_asset, expr: isRevPayment(payment), refusal: {reason: asset, phase: pre}}
     effects:
@@ -70,7 +70,7 @@ components:
     transition: psm.PegStabilityModule.sellStable
     lean: Rholphin.Model.Psm.pegStabilityModule_sellStable
     kind: mutate
-    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 327}
+    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 329}
     guards:
     - {id: payment_asset, expr: isStablecoinPayment(payment), refusal: {reason: asset, phase: pre}}
     - {id: fresh, expr: fresh and rate > 0, refusal: {reason: stale feed, phase: pre}}
@@ -114,7 +114,7 @@ components:
     transition: psm.PegStabilityModule.buyStable
     lean: Rholphin.Model.Psm.pegStabilityModule_buyStable
     kind: mutate
-    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 386}
+    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 388}
     guards:
     - {id: payment_asset, expr: isRevPayment(payment), refusal: {reason: asset, phase: pre}}
     - {id: not_paused, expr: not vault.paused, refusal: {reason: paused, phase: pre}}
@@ -163,7 +163,7 @@ components:
     transition: psm.PegStabilityModule.schedulePolicy
     lean: Rholphin.Model.Psm.pegStabilityModule_schedulePolicy
     kind: create
-    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 455}
+    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 457}
     guards:
     - {id: fee_range, expr: 0 <= feeBps <= 1000, refusal: {reason: psm fee, phase: pre}}
     - {id: ceiling_nonneg, expr: ceiling >= 0, refusal: {reason: ceiling, phase: pre}}
@@ -186,7 +186,7 @@ components:
     transition: psm.PegStabilityModule.applyPolicy
     lean: Rholphin.Model.Psm.pegStabilityModule_applyPolicy
     kind: mutate
-    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 486}
+    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 488}
     guards:
     - {id: action, expr: action = "setPsmPolicy", refusal: {reason: action, phase: pre}}
     - {id: fee_range, expr: 0 <= feeBps <= 1000, refusal: {reason: psm fee, phase: pre}}
@@ -217,7 +217,7 @@ components:
     transition: psm.PegStabilityModule.info
     lean: Rholphin.Model.Psm.pegStabilityModule_info
     kind: read
-    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 544}
+    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 546}
     guards: []
     effects:
     - {target: reply, formula: '(true, {stableDebt, feeBps, ceiling, revBalance, rev})'}
@@ -235,7 +235,7 @@ components:
     transition: psm.PegStabilityModule.debt
     lean: Rholphin.Model.Psm.pegStabilityModule_debt
     kind: read
-    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 562}
+    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 564}
     guards: []
     effects:
     - {target: reply, formula: '(true, stableDebt)'}
@@ -252,7 +252,7 @@ components:
     transition: psm.PegStabilityModule.attest
     lean: Rholphin.Model.Psm.pegStabilityModule_attest
     kind: read
-    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 566}
+    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 568}
     guards: []
     effects:
     - {target: reply, formula: '(true, {currency, paramsHash, sponsor, kind: "psm"})'}
@@ -274,7 +274,7 @@ components:
     transition: psm.PsmAuthLedger.rotate
     lean: Rholphin.Model.Psm.psmAuthLedger_rotate
     kind: create
-    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 579}
+    source: {file: contracts/src/deploy/v3/31_psm.rho, line: 581}
     guards:
     - {id: governor_authorized, expr: Governor.authorize ok, refusal: {reason: replay, phase: pre}}
     - {id: kind, expr: kind = "psmMint" or kind = "psmBurn", refusal: {reason: action, phase: pre}}

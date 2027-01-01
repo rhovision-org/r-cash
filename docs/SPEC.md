@@ -82,7 +82,9 @@ A deploy is atomic. A failed deploy rolls back tuple space and native REV/ERTP s
 arm replies exactly once. A refusal that still holds custody of a payment MUST return it
 in the refusal tuple. Once value has moved (burn, ERTP withdraw, native transfer), a later
 refusal MUST fail the deploy (`1/0`) rather than reply `false`, so the value movement rolls
-back (invariant I15).
+back (invariant I15). The sole compensated `Account.sendTransfer` business refusal
+below is permitted only after verifying the returned original payment and restoring its
+exact quantity to the account's own purse; any failed compensation fails the deploy.
 
 State is held in one cell per component. Every mutating arm follows:
 peek → validate → effect → commit. A cell that a nested call in the same deploy can write
@@ -178,6 +180,12 @@ secretHash, expiry, memo, opId, ret)`:
 `opId` is unique per owner. An empty `opId` disables idempotency. A replay after a
 completed send returns the stored `(id, uri)` without moving funds. A replay while a send
 is in flight returns `(false, "pending", id)`. A refused send removes the reservation.
+After the account's internal withdrawal, a book validation refusal must return the
+same live payment. The account measures its expected brand and exact quantity, restores
+it to the original purse, and confirms the deposit before dropping the reservation and
+returning the original named refusal `(false, reason)`. A different, missing, malformed
+or un-restorable payment fails the deploy. The direct `TransferBook.send` payment-return
+ABI remains unchanged; the account never returns a consumed payment.
 
 The stipend is optional native REV, default 0, non-refundable if unclaimed. It is sent
 from the sender's deployer vault to the recipient's REV address in the same deploy so the
@@ -873,7 +881,7 @@ surplus. `psmDebt` is signed. `badDebt` is a cumulative memo outside the identit
 ### 18.3 Refusal strings
 
 ```
-action  age  already active  already provisioned  amount  amount mismatch  asset  asset mismatch  bad attestation
+action  age  already active  already provisioned  amount  amount mismatch  asset  asset or balance  asset mismatch  bad attestation
 bad auth  bad buffer authority  bad burn authority  bad custody authority  bad directory authority  bad index
 bad index authority  bad liquidation authority  bad mint authority  bad savings authority
 bad secret  bad settlement authority  bad signature  bad sponsor  bad sponsor signature
@@ -882,7 +890,7 @@ below threshold  bonus  book expiry  bps  brand mismatch  buffer  burn  ceiling 
 closed  conflict  currency mismatch  custody  default expiry  deposit  depth  depth floor  duplicate  early
 exists  expired  expiry  external attestation  external decimals  external kind  feed attestation
 feed inactive  feed info  first deposit balance  frozen  funded  future price  healthy  height
-height not monotonic  issuer mismatch  kind  kind mismatch  lock beneficiary  lock height  lock too short  lock unfunded  locked  max debt
+height not monotonic  invalid branded amount  issuer mismatch  kind  kind mismatch  lock beneficiary  lock height  lock too short  lock unfunded  locked  max debt
 max expiry  max memo  max op id  max stipend  max supply  max trade  mcr  memo  min amount  min debt
 min liquidity  min rev  min stable  min ticket  minimum  no account  no attestation  no currency
 no feed  no lock  no market  no purse  no rate  no shares  no slot  no system  no terms  no vault  not LP

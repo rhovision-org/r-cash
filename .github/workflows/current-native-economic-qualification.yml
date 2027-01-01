@@ -1,0 +1,207 @@
+name: current-native-economic-qualification
+on:
+  workflow_call:
+    inputs:
+      browser:
+        description: Run the wallet journey on a separate disposable node
+        type: boolean
+        required: true
+  pull_request:
+    paths:
+      - '.github/workflows/current-native-economic-qualification.yml'
+      - 'contracts/**'
+      - 'crates/rcash-sdk/src/v4.rs'
+      - 'harness/**'
+      - 'tools/deploy.py'
+permissions:
+  contents: read
+  actions: read
+env:
+  CURRENT_NODE: 54bcb4c041f63dd7fbd5042de56acbf610bf3f8d
+jobs:
+  current-native-economic:
+    name: ${{ inputs.browser && 'Playwright' || 'current-native-economic' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - name: Build client and regenerate contracts
+        run: |
+          set -euo pipefail
+          make venv
+          cargo +1.95.0 build --locked -p rcash-cli
+          python tools/build_contracts.py
+          git diff --exit-code -- contracts/build
+      - uses: actions/setup-node@v4
+        if: inputs.browser
+        with:
+          node-version: 22
+      - uses: taiki-e/install-action@wasm-pack
+        if: inputs.browser
+      - name: Prepare the browser and production client before isolation
+        if: inputs.browser
+        working-directory: web
+        run: |
+          npm ci
+          ./node_modules/.bin/playwright install --with-deps chromium --only-shell
+          npm run build
+      - name: Obtain exact verified Rholo artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          artifact=18322534076
+          gh api "repos/rhovision-org/rholo/actions/artifacts/$artifact" > "$RUNNER_TEMP/rnode-metadata.json"
+          jq -e --arg sha "$CURRENT_NODE" '
+            .id == 18322534076 and .expired == false and
+            .workflow_run.id == 52948810041 and .workflow_run.head_sha == $sha and
+            .digest == "sha256:e1331be6bdf55d445f8edcd244b11ba973da40b071751b05a334c65a648c19e4"
+          ' "$RUNNER_TEMP/rnode-metadata.json" > /dev/null
+          gh api "repos/rhovision-org/rholo/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/rnode.zip"
+          echo "e1331be6bdf55d445f8edcd244b11ba973da40b071751b05a334c65a648c19e4  $RUNNER_TEMP/rnode.zip" | sha256sum -c -
+          python - <<'PY'
+          import os, zipfile
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(root / "rnode.zip") as archive:
+              assert set(archive.namelist()) == {"rnode", "rnode.sha256"}
+              archive.extractall(root / "verified-rnode")
+          PY
+          cd "$RUNNER_TEMP/verified-rnode"
+          echo "7c11b0bc8115936120c70489d4bfc0d4f319d0c776ed5e4616335a42016e848c  rnode" | sha256sum -c -
+          grep -F 7c11b0bc8115936120c70489d4bfc0d4f319d0c776ed5e4616335a42016e848c rnode.sha256
+          chmod +x rnode
+          ./rnode --version 2>&1 | grep -F "$CURRENT_NODE"
+      - name: Qualify against disposable loopback-only node
+        run: |
+          set -euo pipefail
+          # All dependencies are prepared above. Runtime gets only an isolated network namespace
+          # with loopback enabled, so even a mistaken client route cannot touch a shared network.
+          # One bounded continuation for #17. Only fixture files may differ
+          # from the prior actual witness; any product/prior-suite change
+          # selects the full lane, which remains the default for all PRs.
+          previous=7bbbef7308b8bdef11b2635384001d17f0e5e88c
+          mode=full
+          suffix_previous=fc7a64f9ee10c3b9231858118fbcc3da98b0c509
+          if [ '${{ github.event.pull_request.number }}' = 17 ] && git merge-base --is-ancestor "$suffix_previous" HEAD; then
+            changed=$(git diff --name-only "$suffix_previous" HEAD)
+            unexpected=$(printf '%s\n' "$changed" | grep -vxE '(harness/(scenarios/account_balance\.rho|unit_transfer_memo\.py)|\.github/workflows/current-native-economic-qualification\.yml)' || true)
+            if [ -n "$changed" ] && [ -z "$unexpected" ]; then
+              for tree in contracts crates tools configs spec; do
+                test "$(git rev-parse "$suffix_previous:$tree")" = "$(git rev-parse "HEAD:$tree")"
+                echo "unchanged $tree $(git rev-parse "HEAD:$tree")"
+              done
+              mode=memo-market
+              echo "Fresh memo+market suffix: earlier unchanged product witnesses $previous run 52981983904 and $suffix_previous run 52988995948. Earlier suites are not reported as rerun here."
+              printf 'Changed fixture files:\n%s\n' "$changed"
+            fi
+          fi
+          if [ "$mode" = full ] && [ '${{ github.event.pull_request.number }}' = 17 ] && git merge-base --is-ancestor "$previous" HEAD; then
+            changed=$(git diff --name-only "$previous" HEAD)
+            unexpected=$(printf '%s\n' "$changed" | grep -vxE '(harness/(feed_refresh|unit_liquidation|unit_market|unit_psm|unit_savings|unit_timelock)\.py|\.github/workflows/current-native-economic-qualification\.yml)' || true)
+            if [ -n "$changed" ] && [ -z "$unexpected" ]; then
+              for tree in contracts crates tools configs spec; do
+                test "$(git rev-parse "$previous:$tree")" = "$(git rev-parse "HEAD:$tree")"
+                echo "unchanged $tree $(git rev-parse "HEAD:$tree")"
+              done
+              mode=remaining
+              echo "Focused continuation: prior verified SDK/kernel/feed/hub witness $previous, run 52981983904. Earlier tests are not reported as rerun here."
+              printf 'Changed fixture files:\n%s\n' "$changed"
+            fi
+          fi
+          # Only the reusable CI job supplies this input. Ordinary PR events
+          # keep the economic suite selection above.
+          if [ '${{ inputs.browser }}' = true ]; then mode=browser; fi
+          echo "qualification mode=$mode"
+          script="$RUNNER_TEMP/qualify-local-rail.sh"
+          cat > "$script" <<'SH'
+          set -euo pipefail
+          cd "$1"
+          rnode="$2"
+          mode="$3"
+          test "$mode" = full || test "$mode" = remaining || test "$mode" = memo-market || test "$mode" = browser
+          export RCASH_NET=devnet RCASH_REMOTE=1 RCASH_NODE=http://127.0.0.1:40403 RCASH_SHARD=/root
+          export RCASH_DEPLOY_TIMEOUT=120 RCASH_FINALITY_TIMEOUT=120
+          unset RCASH_SIGNING RCASH_GENESIS RCASH_NETWORK_ID
+          export RCASH_REQUIRE_VERIFIED_RECEIPT=1
+          test "$(ip -o link show | wc -l)" -eq 1
+          test -z "$(ip route show default)"
+          test ! -e .devnet
+          umask 077
+          mkdir -p .devnet/genesis
+          .venv/bin/python tools/keygen.py --out .devnet/keys.json --count 22
+          # Public throwaway devnet-only deployer already defined by the R-Cash keygen.
+          .venv/bin/python - <<'PY'
+          from pathlib import Path
+          import json
+          from tools.keygen import DEPLOYER_KEY, DEPLOYER_ADDR, public_key
+          genesis = Path(".devnet/genesis")
+          (genesis / "validator.key").write_text(DEPLOYER_KEY + "\n")
+          (genesis / "bonds.txt").write_text(public_key(DEPLOYER_KEY).hex() + " 100\n")
+          keys = json.loads(Path(".devnet/keys.json").read_text())
+          assert all(f"key{i}" in keys for i in range(12, 23))
+          assert keys["deployer"]["address"] == DEPLOYER_ADDR
+          (genesis / "wallets.txt").write_text("".join(k["address"] + ",1000000000000\n" for k in keys.values()))
+          PY
+          "$rnode" run -s --dev-mode --autopropose --no-upnp --host 127.0.0.1 --api-host 127.0.0.1 --api-port-admin-http 40405             --data-dir "$PWD/.devnet/node"             --bonds-file "$PWD/.devnet/genesis/bonds.txt"             --wallets-file "$PWD/.devnet/genesis/wallets.txt"             --validator-private-key-path "$PWD/.devnet/genesis/validator.key"             --deployer-private-key "$(cat .devnet/genesis/validator.key)" > .devnet/node.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do
+            kill -0 "$pid"
+            if curl -fsS "$RCASH_NODE/api/blocks/0/0" | jq -e 'any(.[]; .blockNumber == 0 and (.blockHash | length) == 64)' >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS "$RCASH_NODE/api/blocks/0/0" | jq -e 'any(.[]; .blockNumber == 0 and (.blockHash | length) == 64)'
+          export RCASH_GENESIS=$(curl -fsS "$RCASH_NODE/api/blocks/0/0" | jq -er 'map(select(.blockNumber == 0))[0].blockHash')
+          export RCASH_NETWORK_ID=$(curl -fsS "$RCASH_NODE/api/v1/status" | jq -er 'select(.shardId == "/root") | .networkId | select(length > 0)')
+          .venv/bin/python harness/install_testnet.py --node "$RCASH_NODE" --keys .devnet/keys.json             --admin-keys .devnet/keys.json --ops .devnet/ops --state .devnet/v3-install.json             --manifest deployments/devnet-v4.json --min-lock-blocks 10 --fresh
+          jq -e '.steps | .["51_lock"] as $lock | .["51_pool"] as $pool |
+            ($lock.deploy_id | type == "string" and length > 0) and
+            ($pool.deploy_id | type == "string" and length > 0) and
+            ($lock.block | type == "string" and length == 64) and
+            ($pool.block | type == "string" and length == 64) and
+            ($lock.uris | length > 0 and all(.[]; type == "string" and startswith("rho:id:"))) and
+            ($pool.uris | length > 0 and all(.[]; type == "string" and startswith("rho:id:")))' .devnet/v3-install.json
+          jq '.steps | {lock: .["51_lock"], pool: .["51_pool"]}' .devnet/v3-install.json
+          if [ "$mode" = browser ]; then
+            # The manifest only exists after this node's install. Vite preview
+            # serves dist, so use this deployment instead of rebuilding offline.
+            cp deployments/devnet-v4.json web/dist/devnet.json
+            cd web
+            ./node_modules/.bin/playwright test e2e/journey.spec.ts
+            exit 0
+          fi
+          # Preserve original acceptance suites; execution is synthetic and network-isolated.
+          # Invoke the actual changed SDK path, twice on the same fresh account.
+          if [ "$mode" = full ]; then
+          sdk=(target/debug/rcash --no-hostlist --node "$RCASH_NODE" --shard-id /root --genesis-hash "$RCASH_GENESIS" --network-id "$RCASH_NETWORK_ID" --keys .devnet/keys.json --key key22 --v4-manifest deployments/devnet-v4.json --json)
+          "${sdk[@]}" v4 fund-rev 0.001 | jq -e '.asset == "REV" and .baseUnits == 100000'
+          "${sdk[@]}" v4 fund-rev 0.001 | jq -e '.asset == "REV" and .baseUnits == 200000'
+          "${sdk[@]}" v4 balance REV | jq -e '.asset == "REV" and .baseUnits == 200000'
+          make unit-v3 unit-feed unit-hub
+          fi
+          if [ "$mode" = memo-market ]; then
+          # Fresh independent suffix; market explicitly requires listed V4T.
+          make unit-stablecoin unit-transfer-memo unit-market
+          else
+          # Stablecoin and no-shares interest remain same-state prerequisites.
+          make unit-stablecoin unit-interest unit-liquidation unit-savings unit-psm unit-timelock unit-accounts unit-transfer unit-transfer-memo unit-market
+          fi
+          SH
+          chmod 700 "$script"
+          sudo unshare --net -- bash -ceu '
+            ip link set lo up
+            exec runuser -u "$1" -- env -i PATH="$7:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$2" bash "$3" "$4" "$5" "$6"
+          ' bash "$(id -un)" "$HOME" "$script" "$PWD" "$RUNNER_TEMP/verified-rnode/rnode" "$mode" "$(dirname "$(command -v node)")"

@@ -495,11 +495,14 @@ impl Client {
              @issuer!(\"makeEmptyPurse\", *pCh) | \
              for (@(true, purse) <- pCh) {{ \
              @purse!(\"revFund\", *deployerId, {amount}, *fundCh) | \
-             for (@_ <- fundCh) {{ \
+             for (@fund <- fundCh) {{ match fund {{ (true, (fundBrand, funded)) => {{ \
+             if (fundBrand == revBrand && funded == {amount}) {{ \
              @purse!(\"withdraw\", (revBrand, {amount}), *wCh) | \
              for (@(true, payment) <- wCh) {{ \
-             @facet!(\"deposit\", payment, *dCh) | \
-             for (@dd <- dCh) {{ deployId!(dd) }} }} }} }} }} }} }} \
+             @account!(\"deposit\", *deployerId, \"REV\", payment, *dCh) | \
+             for (@dd <- dCh) {{ deployId!(dd) }} }} \
+             }} else {{ deployId!((false, \"invalid branded amount\")) }} }} \
+             _ => {{ deployId!((false, \"invalid branded amount\")) }} }} }} }} }} }} }} \
              _ => {{ deployId!(f) }} }} }} }}"
         );
         let values = self.v4_tx(&body).await?.into_result()?;

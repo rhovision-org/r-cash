@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -51,7 +52,13 @@ def wait_blocks(count: int) -> None:
     for _ in range(count * 12 + 60):
         if node.height() >= target:
             return
-        time.sleep(2)
+        if os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") == "1":
+            before = node.height()
+            time.sleep(2)
+            if node.height() == before:
+                node.tick()
+        else:
+            time.sleep(2)
     raise AssertionError(f"height did not reach {target}")
 
 

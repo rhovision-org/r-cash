@@ -102,7 +102,7 @@ in {
         } |
 
         contract Stablecoin(@"amountOf", payment, ret2) = {
-          @issuer!("getAmountOf", *payment, *ret2)
+          new rawNatCh in { @issuer!("getAmountOf", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == brand, value) { (true, Int) => { if (value >= 0) { ret2!((true, value)) } else { ret2!((false, "invalid branded amount")) } } _ => { ret2!((false, "invalid branded amount")) } } } (false, reason) => { ret2!((false, reason)) } _ => { ret2!((false, "invalid branded amount")) } } } }
         } |
 
         contract Stablecoin(@"info", ret2) = {
@@ -127,7 +127,7 @@ in {
         } |
 
         contract CollateralCustody(@"balance", ret2) = {
-          @revPurse!("getCurrentAmount", *ret2)
+          new rawNatCh in { @revPurse!("getCurrentAmount", *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == revBrand, value) { (true, Int) => { if (value >= 0) { ret2!((true, value)) } else { ret2!((false, "invalid branded amount")) } } _ => { ret2!((false, "invalid branded amount")) } } } (false, reason) => { ret2!((false, reason)) } _ => { ret2!((false, "invalid branded amount")) } } } }
         } |
 
         contract CollateralCustody(@"attest", ret2) = {
@@ -297,7 +297,7 @@ in {
             if (auth != *cur) { ret2!((false, "bad auth")) }
             else {
               new amtCh in {
-                @issuer!("getAmountOf", *payment, *amtCh) |
+                new rawNatCh in { @issuer!("getAmountOf", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == brand, value) { (true, Int) => { if (value >= 0) { amtCh!((true, value)) } else { amtCh!(Nil) } } _ => { amtCh!(Nil) } } } (false, reason) => { amtCh!((false, reason)) } _ => { amtCh!(Nil) } } } } |
                 for (@a <- amtCh) {
                   match a {
                     (true, amount) => {
@@ -309,7 +309,7 @@ in {
                             issuerState!(s) | ret2!((false, "supply"))
                           } else {
                             new depCh in {
-                              @burnPurse!("deposit", *payment, *depCh) |
+                              new rawNatCh in { @burnPurse!("deposit", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == brand, value) { (true, Int) => { if (value >= 0) { depCh!((true, value)) } else { depCh!(Nil) } } _ => { depCh!(Nil) } } } (false, reason) => { depCh!((false, reason)) } _ => { depCh!(Nil) } } } } |
                               for (@d <- depCh) {
                                 match d {
                                   (true, _) => {
@@ -341,7 +341,7 @@ in {
                 ret2!((false, "amount", *payment))
               } else {
                 new amtCh in {
-                  @issuer!("getAmountOf", *payment, *amtCh) |
+                  new rawNatCh in { @issuer!("getAmountOf", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == brand, value) { (true, Int) => { if (value >= 0) { amtCh!((true, value)) } else { amtCh!(Nil) } } _ => { amtCh!(Nil) } } } (false, reason) => { amtCh!((false, reason)) } _ => { amtCh!(Nil) } } } } |
                   for (@a <- amtCh) {
                     match a {
                       (true, total) => {
@@ -374,7 +374,7 @@ in {
                               new pCh, dCh, wpCh, wiCh in {
                                 @issuer!("makeEmptyPurse", *pCh) |
                                 for (@(true, purse) <- pCh) {
-                                  @purse!("deposit", *payment, *dCh) |
+                                  new rawNatCh in { @purse!("deposit", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == brand, value) { (true, Int) => { if (value >= 0) { dCh!((true, value)) } else { dCh!(Nil) } } _ => { dCh!(Nil) } } } (false, reason) => { dCh!((false, reason)) } _ => { dCh!(Nil) } } } } |
                                   for (@(true, _) <- dCh) {
                                     @purse!("withdraw", (brand, principal), *wpCh) |
                                     for (@(true, principalPay) <- wpCh) {
@@ -422,11 +422,11 @@ in {
             if (auth != *cur) { ret2!((false, "bad auth")) }
             else {
               new amtCh, depCh in {
-                @revIssuer!("getAmountOf", *payment, *amtCh) |
+                new rawNatCh in { @revIssuer!("getAmountOf", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == revBrand, value) { (true, Int) => { if (value >= 0) { amtCh!((true, value)) } else { amtCh!(Nil) } } _ => { amtCh!(Nil) } } } (false, reason) => { amtCh!((false, reason)) } _ => { amtCh!(Nil) } } } } |
                 for (@a <- amtCh) {
                   match a {
                     (true, amount) => {
-                      @revPurse!("deposit", *payment, *depCh) |
+                      new rawNatCh in { @revPurse!("deposit", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == revBrand, value) { (true, Int) => { if (value >= 0) { depCh!((true, value)) } else { depCh!(Nil) } } _ => { depCh!(Nil) } } } (false, reason) => { depCh!((false, reason)) } _ => { depCh!(Nil) } } } } |
                       for (@d <- depCh) {
                         match d {
                           (true, _) => { ret2!((true, amount)) }

@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -34,7 +35,7 @@ sys.path.insert(0, str(ROOT / "harness"))
 import netconfig  # noqa: E402
 
 import deploy as node  # noqa: E402
-from feed_refresh import feed_uri, set_price  # noqa: E402
+from feed_refresh import feed_uri, set_price, qualified_fresh_call  # noqa: E402
 from minify_rho import minify  # noqa: E402
 from unit_v3 import call, check, faucet_top_up, one  # noqa: E402
 
@@ -101,8 +102,13 @@ def main() -> int:
     currency_registry = state["currency_registry_uri"]
     deployer = keys["deployer"]["secret"]
 
-    set_price(keys, feed_uri(keys, root, registry, "REV", [5_000_000] * 3), "REV", 5_000_000)
-    set_price(keys, feed_uri(keys, root, registry, "V4T", [66_666] * 3), "V4T", 66_666)
+    rev_feed = feed_uri(keys, root, registry, "REV", [5_000_000] * 3)
+    quote_feed = feed_uri(keys, root, registry, "V4T", [66_666] * 3)
+    set_price(keys, rev_feed, "REV", 5_000_000)
+    set_price(keys, quote_feed, "V4T", 66_666)
+    def fresh(term, secret):
+        return qualified_fresh_call(keys, state["oracle_hub_uri"],
+            ((rev_feed, "REV", 5_000_000), (quote_feed, "V4T", 66_666)), term, secret)
 
     entry = one(call(currency_registry, "CurrencyRegistry",
                      'CurrencyRegistry!("currency", "V4T", *r) | '
@@ -135,7 +141,7 @@ def main() -> int:
         "__MINT__": str(MINT),
         "__ASSET__": "V4T",
     })
-    owner_id, shares = one(hold, saver["secret"])
+    owner_id, shares = fresh(hold, saver["secret"])
     check("savings first deposit shares", shares, MINT)
     before = savings_info(savings, deployer)
     check("savings assets before", before["totalAssets"], MINT)
@@ -150,12 +156,20 @@ def main() -> int:
         "__MINT__": str(MINT),
         "__ASSET__": "V4T",
     })
-    debt = one(mint, borrower["secret"])[2]
+    debt = fresh(mint, borrower["secret"])[2]
     check("borrower debt", debt, MINT)
 
     start = node.height()
-    while node.height() < start + 12:
-        time.sleep(1)
+    if os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") == "1":
+        for _ in range(24):
+            if node.height() >= start + 12:
+                break
+            node.tick()
+        if node.height() < start + 12:
+            raise AssertionError("verified local ticks did not advance height")
+    else:
+        while node.height() < start + 12:
+            time.sleep(1)
 
     supply_before = one(call(entry["stablecoinUri"], "Stablecoin",
                              'Stablecoin!("supply", *r) | for (@x <- r) { deployId!(x) }'),
@@ -167,6 +181,7 @@ def main() -> int:
         "__AMOUNT__": str(REPAY),
         "__ASSET__": "V4T",
     })
+    buffer_before = buffer_info(deployer, buffer)
     summary = one(repay, borrower["secret"])[0]
     check("repay interest paid", summary["interestPaid"] > 0, True)
     check("repay principal paid", summary["principalPaid"] > 0, True)
@@ -182,6 +197,12 @@ def main() -> int:
     buf = buffer_info(deployer, buffer)
     check("buffer kept the retained share", buf["surplus"] > 0, True)
     check("sin remains zero without bad debt", buf["sin"], 0)
+    if os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") == "1":
+        distributable = buffer_before["surplus"] + summary["interestPaid"] - summary["cancelled"]
+        moved = distributable * buffer_before["savingsShareBps"] // 10000
+        check("actual interest distribution matches prior retained surplus", summary["savingsPaid"], moved)
+        check("savings custody increase equals actual distribution", after["totalAssets"] - before["totalAssets"], moved)
+        check("buffer conservation across distribution", buf["surplus"], distributable - moved)
 
     withdraw = render("stablecoin_savings_withdraw", {
         "__ROOT_URI__": root,

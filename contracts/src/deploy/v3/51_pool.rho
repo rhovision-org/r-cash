@@ -212,8 +212,8 @@ in {
                 poolState!(s) | ret2!((false, "shares", *basePayment, *quotePayment))
               } else {
                 new bdCh, qdCh, lpCh in {
-                  @basePurse!("deposit", *basePayment, *bdCh) |
-                  @quotePurse!("deposit", *quotePayment, *qdCh) |
+                  new rawNatCh in { @basePurse!("deposit", *basePayment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == baseBrand, value) { (true, Int) => { if (value >= 0) { bdCh!((true, value)) } else { bdCh!(Nil) } } _ => { bdCh!(Nil) } } } (false, reason) => { bdCh!((false, reason)) } _ => { bdCh!(Nil) } } } } |
+                  new rawNatCh in { @quotePurse!("deposit", *quotePayment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == quoteBrand, value) { (true, Int) => { if (value >= 0) { qdCh!((true, value)) } else { qdCh!(Nil) } } _ => { qdCh!(Nil) } } } (false, reason) => { qdCh!((false, reason)) } _ => { qdCh!(Nil) } } } } |
                   for (@bd <- bdCh; @qd <- qdCh) {
                     match bd {
                       (true, _) => {
@@ -259,8 +259,8 @@ in {
     } |
     contract FxPool(@"balances", ret2) = {
       new b1, b2 in {
-        @basePurse!("getCurrentAmount", *b1) |
-        @quotePurse!("getCurrentAmount", *b2) |
+        new rawNatCh in { @basePurse!("getCurrentAmount", *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == baseBrand, value) { (true, Int) => { if (value >= 0) { b1!((true, value)) } else { b1!(Nil) } } _ => { b1!(Nil) } } } (false, reason) => { b1!((false, reason)) } _ => { b1!(Nil) } } } } |
+        new rawNatCh in { @quotePurse!("getCurrentAmount", *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == quoteBrand, value) { (true, Int) => { if (value >= 0) { b2!((true, value)) } else { b2!(Nil) } } _ => { b2!(Nil) } } } (false, reason) => { b2!((false, reason)) } _ => { b2!(Nil) } } } } |
         for (@x <- b1; @y <- b2) { ret2!((true, x, y)) }
       }
     } |
@@ -352,8 +352,8 @@ in {
     contract swapCalc(@s, @dir, inputPayment, @minOut, @rate, ret2) = {
       new amtCh in {
         match dir {
-          "b2q" => { @baseIssuer!("getAmountOf", *inputPayment, *amtCh) }
-          _ => { @quoteIssuer!("getAmountOf", *inputPayment, *amtCh) }
+          "b2q" => { new rawNatCh in { @baseIssuer!("getAmountOf", *inputPayment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == baseBrand, value) { (true, Int) => { if (value >= 0) { amtCh!((true, value)) } else { amtCh!(Nil) } } _ => { amtCh!(Nil) } } } (false, reason) => { amtCh!((false, reason)) } _ => { amtCh!(Nil) } } } } }
+          _ => { new rawNatCh in { @quoteIssuer!("getAmountOf", *inputPayment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == quoteBrand, value) { (true, Int) => { if (value >= 0) { amtCh!((true, value)) } else { amtCh!(Nil) } } _ => { amtCh!(Nil) } } } (false, reason) => { amtCh!((false, reason)) } _ => { amtCh!(Nil) } } } } }
         } |
         for (@am <- amtCh) {
           match am {
@@ -419,11 +419,11 @@ in {
                   new depCh, wdCh in {
                     match dir {
                       "b2q" => {
-                        @basePurse!("deposit", *inputPayment, *depCh) |
+                        new rawNatCh in { @basePurse!("deposit", *inputPayment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == baseBrand, value) { (true, Int) => { if (value >= 0) { depCh!((true, value)) } else { depCh!(Nil) } } _ => { depCh!(Nil) } } } (false, reason) => { depCh!((false, reason)) } _ => { depCh!(Nil) } } } } |
                         @quotePurse!("withdraw", (quoteBrand, out), *wdCh)
                       }
                       _ => {
-                        @quotePurse!("deposit", *inputPayment, *depCh) |
+                        new rawNatCh in { @quotePurse!("deposit", *inputPayment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == quoteBrand, value) { (true, Int) => { if (value >= 0) { depCh!((true, value)) } else { depCh!(Nil) } } _ => { depCh!(Nil) } } } (false, reason) => { depCh!((false, reason)) } _ => { depCh!(Nil) } } } } |
                         @basePurse!("withdraw", (baseBrand, out), *wdCh)
                       }
                     } |
@@ -475,8 +475,8 @@ in {
                   if (rate <= 0) { ret2!((false, "stale feed", *basePayment, *quotePayment)) }
                   else {
                     new bAmtCh, qAmtCh in {
-                      @baseIssuer!("getAmountOf", *basePayment, *bAmtCh) |
-                      @quoteIssuer!("getAmountOf", *quotePayment, *qAmtCh) |
+                      new rawNatCh in { @baseIssuer!("getAmountOf", *basePayment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == baseBrand, value) { (true, Int) => { if (value >= 0) { bAmtCh!((true, value)) } else { bAmtCh!(Nil) } } _ => { bAmtCh!(Nil) } } } (false, reason) => { bAmtCh!((false, reason)) } _ => { bAmtCh!(Nil) } } } } |
+                      new rawNatCh in { @quoteIssuer!("getAmountOf", *quotePayment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == quoteBrand, value) { (true, Int) => { if (value >= 0) { qAmtCh!((true, value)) } else { qAmtCh!(Nil) } } _ => { qAmtCh!(Nil) } } } (false, reason) => { qAmtCh!((false, reason)) } _ => { qAmtCh!(Nil) } } } } |
                       for (@ba <- bAmtCh; @qa <- qAmtCh) {
                         match ba {
                           (true, baseAmt) => {
@@ -517,7 +517,7 @@ in {
     contract FxPool(@"removeLiquidity", lpPayment, @minBase, @minQuote, ret2) = {
       for (@s <<- poolState) {
         new lpCh in {
-          @lpIssuer!("getAmountOf", *lpPayment, *lpCh) |
+          new rawNatCh in { @lpIssuer!("getAmountOf", *lpPayment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == lpBrand, value) { (true, Int) => { if (value >= 0) { lpCh!((true, value)) } else { lpCh!(Nil) } } _ => { lpCh!(Nil) } } } (false, reason) => { lpCh!((false, reason)) } _ => { lpCh!(Nil) } } } } |
           for (@lpAmt <- lpCh) {
             match lpAmt {
               (true, shares) => {
@@ -537,7 +537,7 @@ in {
                             poolState!(s2) | ret2!((false, "conflict", *lpPayment))
                           } else {
                             new burnCh, bwCh, qwCh in {
-                              @lpBurnFacet!("deposit", *lpPayment, *burnCh) |
+                              new rawNatCh in { @lpBurnFacet!("deposit", *lpPayment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == lpBrand, value) { (true, Int) => { if (value >= 0) { burnCh!((true, value)) } else { burnCh!(Nil) } } _ => { burnCh!(Nil) } } } (false, reason) => { burnCh!((false, reason)) } _ => { burnCh!(Nil) } } } } |
                               @basePurse!("withdraw", (baseBrand, baseOut), *bwCh) |
                               @quotePurse!("withdraw", (quoteBrand, quoteOut), *qwCh) |
                               for (@bn <- burnCh; @bp <- bwCh; @qp <- qwCh) {

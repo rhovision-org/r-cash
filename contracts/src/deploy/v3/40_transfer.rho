@@ -50,7 +50,18 @@ in {
             AssetResolver!("issuer", assetId, *issuerCh) |
             for (@ir <- issuerCh) {
               match ir {
-                (true, _, issuer) => { @issuer!("getAmountOf", *payment, *ret) }
+                (true, paymentBrand, issuer) => {
+                  new rawAmt, checkedAmt in {
+                    @issuer!("getAmountOf", *payment, *rawAmt) |
+                    for (@raw <- rawAmt) { match raw { (true, (actualBrand, value)) => { match (actualBrand == paymentBrand, value) { (true, Int) => { if (value >= 0) { checkedAmt!((true, value)) } else { checkedAmt!(Nil) } } _ => { checkedAmt!(Nil) } } } (false, reason) => { checkedAmt!((false, reason)) } _ => { checkedAmt!(Nil) } } } |
+                    for (@checked <- checkedAmt) {
+                      match checked {
+                        (true, quantity) => { ret!((true, paymentBrand, quantity)) }
+                        _ => { ret!(checked) }
+                      }
+                    }
+                  }
+                }
                 _ => { ret!(ir) }
               }
             }
@@ -106,7 +117,7 @@ in {
             bookAmount!(assetId, *payment, *amtCh) |
             for (@measured <- amtCh) {
               match measured {
-                (true, actual) => {
+                (true, paymentBrand, actual) => {
                   if (actual != amount) {
                     ret!((false, "amount mismatch", *payment))
                   } else {
@@ -146,7 +157,7 @@ in {
                                                                                  
                                                                                     
                                           new dCh in {
-                                            recipientFacet!("deposit", *payment, *dCh) |
+                                            new rawNatCh in { recipientFacet!("deposit", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == paymentBrand, value) { (true, Int) => { if (value >= 0) { dCh!((true, value)) } else { dCh!(Nil) } } _ => { dCh!(Nil) } } } (false, reason) => { dCh!((false, reason)) } _ => { dCh!(Nil) } } } } |
                                             for (@d <- dCh) {
                                               match d {
                                                 (true, _) => {
@@ -209,7 +220,7 @@ in {
                                                                                
                                                                                 
                                                 new dCh in {
-                                                  refundFacet!("deposit", *payment, *dCh) |
+                                                  new rawNatCh in { refundFacet!("deposit", *payment, *rawNatCh) | for (@rawNat <- rawNatCh) { match rawNat { (true, (actualBrand, value)) => { match (actualBrand == paymentBrand, value) { (true, Int) => { if (value >= 0) { dCh!((true, value)) } else { dCh!(Nil) } } _ => { dCh!(Nil) } } } (false, reason) => { dCh!((false, reason)) } _ => { dCh!(Nil) } } } } |
                                                   for (@d <- dCh) {
                                                     match d {
                                                       (true, _) => {

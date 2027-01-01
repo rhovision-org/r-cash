@@ -80,6 +80,13 @@ def main() -> int:
     check("foreign deployer refused",
           one(foreign_term, keys["ramp"]["secret"]), "balance-refused")
 
+    branded = render_scenario("account_branded_nat.rho", {
+        "__ROOT_URI__": root,
+        "__PUBKEY__": owner["public"],
+    })
+    check("native brand/delta/cumulative/foreign/spent invariants",
+          one(branded, owner["secret"]), [DEPOSIT - WITHDRAW, *([True] * 7)])
+
     print("unit_accounts: all checks passed")
     return 0
 

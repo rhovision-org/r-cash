@@ -18,10 +18,9 @@ export default function Accounts() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const assets = assetsInput
-    .split(",")
-    .map((asset) => asset.trim())
-    .filter(Boolean);
+  const assets = Array.from(
+    new Set(assetsInput.split(",").map((asset) => asset.trim()).filter(Boolean)),
+  );
 
   const currencies = useQuery({
     queryKey: ["v4-currencies"],
@@ -48,7 +47,6 @@ export default function Accounts() {
 
   const funded = (rev.data?.baseUnits ?? 0) > 0;
 
-  const heldAssets = assets.filter((asset) => asset !== "REV");
   const prices = usePrices(funded ? assets : [], displayCurrency);
   const balances = useQuery({
     queryKey: ["v4-balances", address, assetsInput],
@@ -64,7 +62,9 @@ export default function Accounts() {
   });
 
   const preferredTotal = assets.reduce((sum, asset) => {
-    const amount = asset === "REV" ? (rev.data?.baseUnits ?? 0) : (balances.data?.[asset] ?? 0);
+    // Native REV and the account purse are distinct balances in the same asset.
+    const purse = BigInt(balances.data?.[asset] ?? 0);
+    const amount = asset === "REV" ? purse + BigInt(rev.data?.baseUnits ?? 0) : purse;
     const converted = convertPreferred(amount, prices.data?.[asset]);
     return converted === null ? sum : sum + converted;
   }, 0n);
@@ -149,7 +149,7 @@ export default function Accounts() {
             <span className="muted">Native REV</span>
             <strong>{formatUnits(rev.data?.baseUnits ?? 0)}</strong>
           </div>
-          {heldAssets.map((asset) => {
+          {assets.map((asset) => {
             const converted = convertPreferred(
               balances.data?.[asset] ?? 0,
               prices.data?.[asset],

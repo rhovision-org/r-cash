@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -25,6 +26,7 @@ import sign_payload  # noqa: E402
 from install_v3 import render  # noqa: E402
 from unit_feed import blake2b256, canonical, deploy_feed  # noqa: E402
 from unit_v3 import call, check, one  # noqa: E402
+import unit_v3 as uv  # noqa: E402
 
 KEYS = netconfig.KEYS_PATH
 STATE = netconfig.STATE_PATH
@@ -120,6 +122,52 @@ def setup_feed(keys: dict, root: str, registry: str, currency: str, prices: list
     return uri, feed_id
 
 
+
+def refresh_pair(keys, hub, aaa, bbb):
+    """Submit the same signed observations, then read the pair in that block.
+
+    Serial ACKs avoid the feed revision CAS racing concurrent writers. No
+    age limit or price is changed: the seven original actions are composed
+    into one finalized deploy so runner scheduling cannot age the fixture.
+    """
+    height = node.height()
+    submissions = []
+    for binding, (uri, feed_id), currency, prices in (
+        ("BaseFeed", aaa, "AAA", (100, 101, 99)),
+        ("QuoteFeed", bbb, "BBB", (1, 1, 1)),
+    ):
+        for index, price in enumerate(prices):
+            reporter = keys[f"reporter{index + 1}"]
+            payload = sign_payload.oracle_submit_payload(feed_id, currency, index, price, height)
+            sig = sign_payload.sign_payload(reporter["secret"], payload)["signature"]
+            submissions.append((binding, index, price, reporter["public"], sig))
+
+    body = 'Hub!("getPair", "AAA", "BBB", 50, *pairCh) | for (@pair <- pairCh) { deployId!(pair) }'
+    for n in reversed(range(len(submissions))):
+        binding, index, price, pubkey, sig = submissions[n]
+        body = (
+            f'{binding}!("submit", {index}, {price}, {height}, "{pubkey}", "{sig}".hexToBytes(), *ack{n}) | '
+            f'for (@ack <- ack{n}) {{ match ack {{ (true, Nil) => {{ {body} }} '
+            f'_ => {{ deployId!((false, "refresh submission {n}", ack)) }} }} }}'
+        )
+    channels = ', '.join(f'ack{n}' for n in range(len(submissions)))
+    term = (
+        f'new rl(`rho:registry:lookup`), bCh, qCh, hCh, pairCh, {channels}, '
+        'deployId(`rho:rchain:deployId`) in { '
+        f'rl!(`{aaa[0]}`, *bCh) | rl!(`{bbb[0]}`, *qCh) | rl!(`{hub}`, *hCh) | '
+        f'for (BaseFeed <- bCh; QuoteFeed <- qCh; Hub <- hCh) {{ {body} }} }}'
+    )
+    budget = uv.PHLO
+    try:
+        uv.PHLO = budget * (len(submissions) + 1)
+        result = one(term, keys["deployer"]["secret"])
+    finally:
+        uv.PHLO = budget
+    if not isinstance(result, tuple) or len(result) != 2 or result[0] is not True:
+        raise AssertionError(f"pair refresh failed: {result!r}")
+    return result[1]
+
+
 def main() -> int:
     keys = json.loads(KEYS.read_text())
     state = json.loads(STATE.read_text())
@@ -146,6 +194,26 @@ def main() -> int:
     pair = one(call(hub, "OracleHub",
                     'OracleHub!("getPair", "AAA", "BBB", 50, *r) | '
                     "for (@x <- r) { deployId!(x) }"), keys["deployer"]["secret"])[1]
+    if os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") == "1":
+        print("initial pair witness", pair)
+        check("initial pair base price", pair.get("basePrice"), 100)
+        check("initial pair quote price", pair.get("quotePrice"), 1)
+        check("initial pair rate", pair.get("rate"), 100 * 100000000)
+        ages = (pair.get("baseAge"), pair.get("quoteAge"))
+        if any(type(age) is not int or age < 0 for age in ages):
+            raise AssertionError(f"malformed pair ages: {pair!r}")
+        if max(ages) > 50:
+            check("hub rejects stale pair at unchanged age 50", pair.get("fresh"), False)
+            check("stale pair retains correct rate", pair.get("rate"), 100 * 100000000)
+            pair = refresh_pair(keys, hub, aaa, bbb)
+            print("refreshed pair witness", pair)
+            check("refreshed pair base price", pair.get("basePrice"), 100)
+            check("refreshed pair quote price", pair.get("quotePrice"), 1)
+            ages = (pair.get("baseAge"), pair.get("quoteAge"))
+            if any(type(age) is not int or not 0 <= age <= 50 for age in ages):
+                raise AssertionError(f"refreshed pair exceeds unchanged age 50: {pair!r}")
+        else:
+            check("hub pair fresh within unchanged age 50", pair.get("fresh"), True)
     check("hub pair fresh", pair.get("fresh"), True)
     check("hub pair rate", pair.get("rate"), 100 * 100000000)
 

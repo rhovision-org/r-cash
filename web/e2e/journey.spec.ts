@@ -100,10 +100,9 @@ test("send, claim and see the credit", async ({ browser }) => {
   // The recipient's REV purse now holds the transfer.
   await recipient.getByRole("link", { name: "Accounts" }).click();
   await recipient.getByRole("button", { name: "Refresh" }).click();
-  await expect(recipient.locator(".grid").first()).toContainText("REV purse", {
-    timeout: 120_000,
-  });
-  await expect(recipient.locator(".grid").first()).toContainText("0.01", {
+  const purse = recipient.getByText("REV purse", { exact: true });
+  await expect(purse).toBeVisible({ timeout: 120_000 });
+  await expect(purse.locator("..").locator("strong")).toHaveText("0.01", {
     timeout: 120_000,
   });
 

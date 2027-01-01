@@ -82,13 +82,13 @@
       "source_bytes": 729
     },
     "contracts/build/deploy/v3/09_identity.rho": {
-      "brace_depth": 39,
+      "brace_depth": 35,
       "contracts": 24,
-      "grammar_depth": 68,
-      "minified_bytes": 10948,
-      "operator_run": 8,
-      "sha256": "0d952ff9b571576c4e74f86659f0535f96fe95f0b645b9bd20c1498c882f16e2",
-      "source_bytes": 29105
+      "grammar_depth": 62,
+      "minified_bytes": 12481,
+      "operator_run": 12,
+      "sha256": "9afa0b5118ba8d3437bca545088c96b6ac4bfefacf31b0b6faca7b03147b044d",
+      "source_bytes": 31778
     },
     "contracts/build/deploy/v3/12_oracle_registry.rho": {
       "brace_depth": 25,
@@ -118,13 +118,13 @@
       "source_bytes": 4406
     },
     "contracts/build/deploy/v3/31_buffer_savings.rho": {
-      "brace_depth": 25,
+      "brace_depth": 30,
       "contracts": 21,
-      "grammar_depth": 42,
-      "minified_bytes": 13904,
-      "operator_run": 5,
-      "sha256": "d2f4d63160ffc9ce0c9a12943da258ba6df4f8c394dd9b61492411150bd3046b",
-      "source_bytes": 24811
+      "grammar_depth": 51,
+      "minified_bytes": 16222,
+      "operator_run": 9,
+      "sha256": "9bc06ff6ebac6be9a3e39bfa7be3c7ae1a3a744b71fd93375176fd02037a51ec",
+      "source_bytes": 28387
     },
     "contracts/build/deploy/v3/31_feed.rho": {
       "brace_depth": 26,
@@ -139,10 +139,10 @@
       "brace_depth": 26,
       "contracts": 27,
       "grammar_depth": 44,
-      "minified_bytes": 13455,
-      "operator_run": 5,
-      "sha256": "34ec182394e26e2ad9a2adb2432c5fc615d3d93375d16facf1e297b227d7e654",
-      "source_bytes": 26428
+      "minified_bytes": 16180,
+      "operator_run": 9,
+      "sha256": "22414da7ebf942342427cd2b99ce1450ed72f74108c9fa4b59ce4418832113fd",
+      "source_bytes": 29153
     },
     "contracts/build/deploy/v3/31_params.rho": {
       "brace_depth": 23,
@@ -156,11 +156,11 @@
     "contracts/build/deploy/v3/31_psm.rho": {
       "brace_depth": 34,
       "contracts": 18,
-      "grammar_depth": 55,
-      "minified_bytes": 12284,
-      "operator_run": 3,
-      "sha256": "07985b91f74e9d05c33b85a3200413e3818ad503b41d3c40a563d26c5ff5357d",
-      "source_bytes": 24201
+      "grammar_depth": 56,
+      "minified_bytes": 15293,
+      "operator_run": 9,
+      "sha256": "fbf3ea22d908c535f1bd5b741cdcbc7627924f9e60b3c2228685ac7b7314683a",
+      "source_bytes": 27220
     },
     "contracts/build/deploy/v3/31_vault.rho": {
       "brace_depth": 33,
@@ -181,13 +181,13 @@
       "source_bytes": 24165
     },
     "contracts/build/deploy/v3/40_transfer.rho": {
-      "brace_depth": 38,
+      "brace_depth": 39,
       "contracts": 7,
-      "grammar_depth": 65,
-      "minified_bytes": 5520,
-      "operator_run": 4,
-      "sha256": "880c33cfd64008b2513a504f47f755002e68664d837c7974a0aff720ebcaf5cb",
-      "source_bytes": 13251
+      "grammar_depth": 67,
+      "minified_bytes": 6671,
+      "operator_run": 9,
+      "sha256": "4c32b7705586ed1810099af8a3b44e4843b3b9c957fa2f6c16951fa1b8647ed0",
+      "source_bytes": 14626
     },
     "contracts/build/deploy/v3/50_market.rho": {
       "brace_depth": 45,
@@ -199,22 +199,22 @@
       "source_bytes": 46836
     },
     "contracts/build/deploy/v3/51_lock.rho": {
-      "brace_depth": 22,
+      "brace_depth": 29,
       "contracts": 7,
-      "grammar_depth": 37,
-      "minified_bytes": 5189,
-      "operator_run": 3,
-      "sha256": "13ac9b0611bf4b47c3dfcd6707c15b198771268689d170e1a25f7f779813accb",
-      "source_bytes": 9353
+      "grammar_depth": 48,
+      "minified_bytes": 6588,
+      "operator_run": 9,
+      "sha256": "00e85911495429faaac2d0f3cf1289eaee833332b23ef3c54cad2784ff2ece0f",
+      "source_bytes": 11404
     },
     "contracts/build/deploy/v3/51_pool.rho": {
       "brace_depth": 29,
       "contracts": 22,
       "grammar_depth": 47,
-      "minified_bytes": 14946,
-      "operator_run": 3,
-      "sha256": "81462106a148b8d84b13fd106165484f6aa6947bec8aa5f3b4ab9d76fe2fa734",
-      "source_bytes": 25709
+      "minified_bytes": 18799,
+      "operator_run": 10,
+      "sha256": "76e36879f817fc7842d2c3b937e88b90393d83148f66efd789d2bb021adc29fd",
+      "source_bytes": 29562
     }
   },
   "schema": "rcash:contract-metrics:v1"

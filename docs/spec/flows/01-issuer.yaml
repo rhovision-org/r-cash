@@ -62,11 +62,13 @@ components:
     lean: Rholphin.Model.Issuer.stablecoin_amountOf
     kind: read
     source: {file: contracts/src/deploy/v3/31_issuer.rho, line: 104}
-    guards: []
+    guards:
+    - {id: branded_nat, expr: expected brand and nonnegative Int, refusal: {reason: invalid branded amount, phase: pre}}
     effects: []
     access: []
     nested_calls: []
-    refusals: []
+    refusals:
+    - {reason: invalid branded amount, phase: pre, reposts: false, fail: false}
     invariants: []
     status: verified
     acceptance:
@@ -112,12 +114,14 @@ components:
     lean: Rholphin.Model.Issuer.collateralCustody_balance
     kind: read
     source: {file: contracts/src/deploy/v3/31_issuer.rho, line: 129}
-    guards: []
+    guards:
+    - {id: branded_nat, expr: expected brand and nonnegative Int, refusal: {reason: invalid branded amount, phase: pre}}
     effects:
     - {target: reply, formula: 'custody.rev'}
     access: []
     nested_calls: []
-    refusals: []
+    refusals:
+    - {reason: invalid branded amount, phase: pre, reposts: false, fail: false}
     invariants: []
     status: verified
     acceptance:

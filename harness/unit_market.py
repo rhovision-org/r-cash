@@ -27,7 +27,7 @@ import netconfig  # noqa: E402
 
 import deploy as node  # noqa: E402
 import sign_payload  # noqa: E402
-from feed_refresh import feed_uri, set_price  # noqa: E402
+from feed_refresh import feed_uri, set_price, qualified_fresh_call  # noqa: E402
 from minify_rho import minify  # noqa: E402
 from unit_feed import canonical  # noqa: E402
 from unit_v3 import call, check, faucet_top_up, one  # noqa: E402
@@ -95,7 +95,6 @@ def main() -> int:
     sponsor = keys["deployer"]
     faucet_top_up(keys["key18"]["address"])
     faucet_top_up(keys["sponsor"]["address"])
-    lock_until = node.height() + 60
 
     listed = one(call(currency_registry, "CurrencyRegistry",
                       'CurrencyRegistry!("currency", "V4T", *r) | '
@@ -116,6 +115,11 @@ def main() -> int:
 
     rev_entry = entry(rev_feed, "REV")
     v4t_entry = entry(v4t_feed, "V4T")
+    # Preserve the 60-block signed horizon, starting after feed lookup/setup.
+    lock_until = node.height() + 60
+    def fresh(term, secret):
+        return qualified_fresh_call(keys, state["oracle_hub_uri"],
+            ((rev_feed, "REV", 5_000_000), (v4t_feed, "V4T", 66_666)), term, secret)
 
     fields = [
         ("marketId", MARKET_ID), ("slug", SLUG), ("base", BASE), ("quote", QUOTE),
@@ -159,11 +163,18 @@ def main() -> int:
         "}"
     )
     created = one(create_term, sponsor["secret"])
-    if created[0] is True:
+    strict = os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") == "1"
+    created_fresh = isinstance(created, list) and len(created) == 4 and created[0] == MARKET_ID
+    if created_fresh or created[0] is True:
         check("market created", created[0], MARKET_ID)
         pool_uri, lock_uri = created[1], created[2]
         check("market terms hash", created[3], terms_hash)
+        if strict:
+            check("fresh market pool registry URI", isinstance(pool_uri, str) and pool_uri.startswith("rho:id:"), True)
+            check("fresh market lock registry URI", isinstance(lock_uri, str) and lock_uri.startswith("rho:id:"), True)
     else:
+        if strict:
+            raise AssertionError(f"fresh isolated market create refused: {created!r}")
         # A previous run on this chain already created and sealed the market.
         directory = state["market_directory_uri"]
         slot = one(call(directory, "MarketDirectory",
@@ -177,16 +188,27 @@ def main() -> int:
     print(f"pool: {pool_uri}")
     print(f"lock: {lock_uri}")
 
-    set_price(keys, v4t_feed, "V4T", 66_666)
-    set_price(keys, rev_feed, "REV", 5_000_000)
+    if os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") != "1":
+        set_price(keys, v4t_feed, "V4T", 66_666)
+        set_price(keys, rev_feed, "REV", 5_000_000)
 
     def reserves() -> dict:
         return one(call(pool_uri, "FxPool",
                         'FxPool!("reserves", *r) | for (@x <- r) { deployId!(x) }'),
                    keys["deployer"]["secret"])[1]
 
+    def verify_actual_reserves(expected):
+        if os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") == "1":
+            actual = one(call(pool_uri, "FxPool",
+                'FxPool!("balances", *r) | for (@x <- r) { deployId!(x) }'),
+                keys["deployer"]["secret"])
+            check("actual purse balances equal logical reserves", actual,
+                  (True, (True, expected["base"]), (True, expected["quote"])))
+
     rate = 5_000_000 * 100_000_000 // 66_666
     before = reserves()
+    if strict:
+        check("fresh market not already seeded", before.get("seeded"), False)
     if before.get("seeded"):
         print("pool already seeded; skipping the seed")
         shares = None
@@ -204,7 +226,7 @@ def main() -> int:
         "__BASE_AMT__": str(BASE_AMT),
         "__QUOTE_AMT__": str(QUOTE_AMT),
     })
-        seeded = one(seed_term, sponsor["secret"])
+        seeded = fresh(seed_term, sponsor["secret"])
         if isinstance(seeded[2], dict):
             shares, seeded_reserves, lock_shares = seeded[1], seeded[2], seeded[3]
         else:
@@ -214,23 +236,27 @@ def main() -> int:
         check("initial shares", shares, deposit_value - 100_000_000)
         check("base reserve", seeded_reserves.get("base"), BASE_AMT)
         check("quote reserve", seeded_reserves.get("quote"), QUOTE_AMT)
+        verify_actual_reserves(seeded_reserves)
 
     activation = one(call(index, "MarketIndex",
                           f'MarketIndex!("activate", "{MARKET_ID}", *r) | '
                           "for (@x <- r) { deployId!(x) }"), keys["deployer"]["secret"])
+    if strict:
+        check("fresh market activated", activation, (True, "active"))
     if activation != (True, "active"):
         check("market already active", activation, (False, "not draft"))
     record = one(call(index, "MarketIndex",
                       f'MarketIndex!("marketFor", "{BASE}", "{QUOTE}", *r) | '
                       "for (@x <- r) { deployId!(x) }"), keys["deployer"]["secret"])[1]
     check("marketFor status", record.get("status"), "active")
-    if created[0] is True:
+    if created_fresh or created[0] is True:
         check("marketFor pool", record.get("termsHash"), terms_hash)
     else:
         check("marketFor pool", isinstance(record.get("termsHash"), str), True)
 
-    set_price(keys, v4t_feed, "V4T", 66_666)
-    set_price(keys, rev_feed, "REV", 5_000_000)
+    if os.environ.get("RCASH_REQUIRE_VERIFIED_RECEIPT") != "1":
+        set_price(keys, v4t_feed, "V4T", 66_666)
+        set_price(keys, rev_feed, "REV", 5_000_000)
     swap_term = render_scenario("market_swap.rho", {
         "__ROOT_URI__": root,
         "__POOL_URI__": pool_uri,
@@ -246,13 +272,14 @@ def main() -> int:
     gross = (SWAP_AMT * rate) // 100_000_000
     expected_out = (gross * (10000 - fee)) // 10000
 
-    out, balance = one(swap_term, keys["key18"]["secret"])
+    out, balance = fresh(swap_term, keys["key18"]["secret"])
     check("swap output", out, expected_out)
     check("swap credited", balance, (True, expected_out))
 
     after = reserves()
     check("base reserve after swap", after.get("base"), pre["base"] + SWAP_AMT)
     check("quote reserve after swap", after.get("quote"), pre["quote"] - expected_out)
+    verify_actual_reserves(after)
 
     wait_height(lock_until)
     release_term = render_scenario("market_release.rho", {
@@ -266,6 +293,7 @@ def main() -> int:
     check("liquidity removed", final.get("totalShares"), 0)
     check("base reserve cleared", final.get("base"), 0)
     check("quote reserve cleared", final.get("quote"), 0)
+    verify_actual_reserves(final)
     closed_term = (
         "new rl(`rho:registry:lookup`), ch, r, "
         "deployId(`rho:rchain:deployId`), deployerId(`rho:rchain:deployerId`) in {\n"
@@ -333,10 +361,12 @@ def main() -> int:
                                   f'ListingViews!("isActive", "{MARKET_ID}", *r) | '
                                   "for (@x <- r) { deployId!(x) }"),
                              keys["deployer"]["secret"]), (True, False))
-    paused_quote = one(call(pool_uri, "FxPool",
-                            'FxPool!("quote", "b2q", 1000000, *r) | '
-                            "for (@x <- r) { deployId!(x) }"),
-                       keys["deployer"]["secret"])
+    # FxPool checks the rate before market status. The lock wait and view
+    # queries can age the pair, so prove freshness in the quote's block too.
+    paused_quote = fresh(call(pool_uri, "FxPool",
+                              'FxPool!("quote", "b2q", 1000000, *r) | '
+                              "for (@x <- r) { deployId!(x) }"),
+                         keys["deployer"]["secret"])
     check("quote refuses a paused market", paused_quote, (False, "not active"))
     check("market resumed", set_status("active", status_nonce + 1), (True, "active"))
     check("market delisted", set_status("delisted", status_nonce + 2), (True, "delisted"))
